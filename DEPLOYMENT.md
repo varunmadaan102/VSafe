@@ -75,6 +75,8 @@ FOR SELECT USING (auth.uid()::text = (storage.foldername(name))[1]);
 3. Keep the build, install, and routing settings defined by `vercel.json`; do not override them with a single Next.js build command.
 4. The `/api/(.*)` rewrite routes requests to FastAPI before the catch-all rewrite routes the rest to Next.js. The browser uses same-origin `/api` requests.
 
+Vercel Services do not support Edge Functions. This app does not require Next.js middleware for route protection: Supabase session refresh is handled by the browser client, and the FastAPI endpoints enforce authentication and authorization.
+
 ### 2.2 Configure environment variables
 Set the variables in **Project Settings → Environment Variables**. Do not put secret values in `vercel.json`, source files, or `NEXT_PUBLIC_*` variables.
 
