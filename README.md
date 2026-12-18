@@ -131,16 +131,14 @@ For live integration testing, use `tests\.env.test` with a dedicated test Supaba
 | `FRONTEND_URL` | Frontend URL for CORS |
 | `MAX_AUDIO_SIZE_MB` | Max audio upload size (default: 50) |
 
-## Deployment (Vercel + Supabase Free Tier)
+## Deployment (Vercel Services + Supabase)
 
-1. Push to GitHub
-2. Import in Vercel:
-   - Root Directory: `./`
-   - Build Command: `cd web && npm run build`
-   - Output Directory: `web/.next`
-   - Install Command: `cd web && npm install`
-3. Add environment variables in Vercel Dashboard
-4. Deploy
+1. Import this GitHub repository into Vercel with the repository root as the project root.
+2. Select Vercel's **Services** framework preset. `vercel.json` builds the Next.js frontend and FastAPI API as separate services and routes `/api/*` to the API.
+3. Configure the backend and frontend environment variables in the Vercel dashboard. For a shared deployment origin, leave `NEXT_PUBLIC_API_URL` unset.
+4. Apply migrations to a dedicated staging Supabase project and verify auth, RLS, storage, and API routes before production.
+
+Vercel Services are currently in Beta. This project is not certified for production; see [DEPLOYMENT.md](DEPLOYMENT.md) and [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) for setup details and remaining launch checks.
 
 ## Hackathon Demo Flow
 

@@ -1,15 +1,15 @@
 # VSafe Production Deployment Guide
 
 ## Overview
-This guide covers deploying VSafe to production using **Vercel (Frontend + API)** and **Supabase (Database + Auth + Storage + Realtime)**.
+This guide covers deploying VSafe as a Vercel Services project (Next.js frontend and FastAPI API on one origin) with Supabase for PostgreSQL, Auth, and Storage. Vercel Services are currently in Beta; verify availability and limits for your account before launch.
 
 ---
 
 ## Prerequisites
 
 1. **GitHub Repository** with the VSafe codebase
-2. **Supabase Project** (Free tier works for hackathon)
-3. **Vercel Account** (Free tier works)
+2. **Supabase Project** with PostgreSQL, Auth, and private storage configured
+3. **Vercel Account** with Vercel Services enabled for your project
 4. **Domain** (optional, Vercel provides `.vercel.app` subdomain)
 
 ---
@@ -22,10 +22,13 @@ This guide covers deploying VSafe to production using **Vercel (Frontend + API)*
 3. Wait for provisioning (~2 minutes)
 
 ### 1.2 Run Database Migrations
-1. Go to **SQL Editor** in Supabase Dashboard
-2. Copy contents of `supabase/schema.sql` and run
-3. Verify tables created: `sos_events`, `users`, `incidents`, etc.
-4. Enable Realtime: **Database → Replication → Enable for `sos_events`**
+Apply the Alembic migrations from the repository root against a dedicated staging Supabase project first:
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head
+```
+
+Apply the relevant SQL migration under `supabase/migrations/` in the Supabase SQL Editor as well. Verify the resulting schema, RLS, and storage policies in staging before applying changes to production. Do not run integration tests against production.
 
 For an existing project created with the earlier schema, apply
 `supabase/migrations/20261218_secure_sos_events.sql` before deploying the client
@@ -40,7 +43,7 @@ authenticated clients until they are explicitly assigned.
 ### 1.4 Create Storage Buckets
 | Bucket Name | Public | File Size Limit | Purpose |
 |-------------|--------|-----------------|---------|
-| `sos-evidence` | No | 50 MB | Audio evidence (WAV) |
+| `sos-evidence` | No | 50 MB | Supported browser audio evidence |
 | `cctv-footage` | No | 100 MB | CCTV footage |
 | `safety-photos` | Yes | 5 MB | Streetlight photos |
 
@@ -66,41 +69,44 @@ FOR SELECT USING (auth.uid()::text = (storage.foldername(name))[1]);
 
 ## 2. Vercel Deployment
 
-### 2.1 Connect Repository
-1. Go to [vercel.com](https://vercel.com) → **Add New Project**
-2. Import your GitHub repository
-3. **Root Directory**: `./` (monorepo root)
-4. **Framework Preset**: Next.js (auto-detected)
+### 2.1 Connect the repository
+1. In Vercel, import the GitHub repository and select the repository root as the project root.
+2. Select the **Services** framework preset. The root `vercel.json` defines a Next.js service rooted at `web/` and a FastAPI service rooted at `.`.
+3. Keep the build, install, and routing settings defined by `vercel.json`; do not override them with a single Next.js build command.
+4. The `/api/(.*)` rewrite routes requests to FastAPI before the catch-all rewrite routes the rest to Next.js. The browser uses same-origin `/api` requests.
 
-### 2.2 Configure Build Settings
-| Setting | Value |
-|---------|-------|
-| Build Command | `cd web && npm run build` |
-| Output Directory | `web/.next` |
-| Install Command | `cd web && npm install` |
-| Development Command | `cd web && npm run dev` |
+### 2.2 Configure environment variables
+Set the variables in **Project Settings → Environment Variables**. Do not put secret values in `vercel.json`, source files, or `NEXT_PUBLIC_*` variables.
 
-### 2.3 Environment Variables (Vercel Dashboard → Settings → Environment Variables)
-Add all from `.env.example` as **Production** variables:
+Backend variables (Production):
 
 | Variable | Value |
 |----------|-------|
 | `DATABASE_URL` | Your Supabase PostgreSQL connection string |
 | `SUPABASE_URL` | `https://your-project.supabase.co` |
-| `SUPABASE_ANON_KEY` | Your anon key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Your service_role key |
-| `SUPABASE_JWT_SECRET` | Your JWT secret |
-| `SECRET_KEY` | `openssl rand -base64 32` |
-| `ALLOWED_ORIGINS` | `https://your-vercel-app.vercel.app` |
-| `FRONTEND_URL` | `https://your-vercel-app.vercel.app` |
+| `SUPABASE_ANON_KEY` | Supabase anon key |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service-role key; backend only |
+| `SUPABASE_JWT_SECRET` | Supabase JWT secret |
+| `SECRET_KEY` | Unique random value with at least 32 characters |
+| `ALLOWED_ORIGINS` | Exact HTTPS origin for the deployed app |
+| `FRONTEND_URL` | Exact HTTPS origin for the deployed app |
 | `APP_ENV` | `production` |
-| `ENABLE_HARDWARE_SERIAL` | `true` |
 | `MAX_AUDIO_SIZE_MB` | `50` |
 | `EVIDENCE_BUCKET` | `sos-evidence` |
 | `CCTV_BUCKET` | `cctv-footage` |
 
-### 2.4 Deploy
-Click **Deploy** → Wait for build (~3-5 minutes)
+Frontend variables (Production and Preview as appropriate):
+
+| Variable | Value |
+|----------|-------|
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key |
+| `NEXT_PUBLIC_API_URL` | Leave unset for the shared Vercel Services origin; local development uses `http://localhost:8000` |
+
+Set `FRONTEND_URL` and `ALLOWED_ORIGINS` to the exact HTTPS origin used by each environment; do not use `*`. Configure Supabase Auth's site URL and redirect allowlist for the deployed domain. Avoid enabling Preview deployments until their environment variables and Supabase redirect URLs are configured.
+
+### 2.3 Deploy
+Deploy to Preview first, inspect build and function logs, then promote a verified deployment to Production. Database migrations must be applied explicitly; the API does not create production tables at startup.
 
 ---
 
@@ -121,7 +127,7 @@ curl https://your-app.vercel.app/api/health/ready
 ### 3.2 Test Authentication
 1. Visit `https://your-app.vercel.app`
 2. Sign up with email/password
-3. Complete profile (choose User or Admin role)
+3. Complete the profile; authorization roles are assigned server-side
 4. Verify redirect to main dashboard
 
 ### 3.3 Test Hardware Serial (Chrome/Edge only)
@@ -132,9 +138,10 @@ curl https://your-app.vercel.app/api/health/ready
 
 ### 3.4 Test SOS Flow
 1. Go to **Companion & SOS** tab
-2. Press **SOS Button** → Verify `EVENT:{"type":"SOS_TRIGGERED"...}` in event log
-3. Check Supabase → `sos_events` table for new record with GPS
-3. Hold button 5s → Verify `SOS_DISARMED` event and record update
+2. Press **SOS Button** → Verify an incident is created or the active incident is reused
+3. Confirm location is optional and no fallback coordinates are fabricated
+4. Verify contact delivery is reported as unavailable; do not rely on notifications
+5. Hold button 5s → Verify the incident is cancelled
 
 ### 3.5 Test Realtime Dashboard (Admin)
 1. Sign in as Admin user
@@ -187,13 +194,9 @@ vercel rollback [deployment-url] --token=$VERCEL_TOKEN
 
 ---
 
-## 7. Cost Estimation (Free Tier Limits)
+## 7. Plans and usage
 
-| Service | Free Tier Limit | Estimated Usage |
-|---------|-----------------|-----------------|
-| Vercel | 100 GB bandwidth, 100 GB-hours | ~10 GB/month |
-| Supabase | 500 MB DB, 1 GB storage, 2 GB bandwidth | ~50 MB DB, 100 MB storage |
-| **Total** | **$0/month** | **Hackathon ready** |
+Vercel Services are in Beta and provider quotas/pricing can change. Review the current Vercel and Supabase plans, function-duration limits, database connection limits, storage limits, and expected traffic before enabling production use. Do not rely on older free-tier estimates in this repository.
 
 ---
 

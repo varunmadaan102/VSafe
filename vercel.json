@@ -1,53 +1,36 @@
 {
-  "version": 2,
-  "buildCommand": "cd web && npm run build",
-  "devCommand": "cd web && npm run dev",
-  "installCommand": "cd web && npm install",
-  "framework": "nextjs",
-  "regions": ["iad1"],
-  "functions": {
-    "api/index.py": {
-      "maxDuration": 30,
-      "memory": 1024,
-      "runtime": "python3.11"
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "frontend": {
+      "root": "web/",
+      "framework": "nextjs"
+    },
+    "api": {
+      "root": ".",
+      "framework": "fastapi",
+      "entrypoint": "api.index:app",
+      "functions": {
+        "api/index.py": {
+          "maxDuration": 30,
+          "excludeFiles": "{tests/**,web/**,hardware/**,alembic/**,supabase/**,.venv/**,.pytest_cache/**,**/*.md,*.ini,*.lock}"
+        }
+      }
     }
   },
-  "routes": [
+  "rewrites": [
     {
-      "src": "/api/(.*)",
-      "dest": "/api/index.py"
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "api"
+      }
     },
     {
-      "src": "/(.*)",
-      "dest": "/web/$1"
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
     }
   ],
-  "crons": [],
-  "env": {
-    "DATABASE_URL": "@database_url",
-    "SUPABASE_URL": "@supabase_url",
-    "SUPABASE_ANON_KEY": "@supabase_anon_key",
-    "SUPABASE_SERVICE_ROLE_KEY": "@supabase_service_role_key",
-    "SUPABASE_JWT_SECRET": "@supabase_jwt_secret",
-    "SECRET_KEY": "@secret_key",
-    "ALLOWED_ORIGINS": "@allowed_origins",
-    "FRONTEND_URL": "@frontend_url",
-    "MAX_AUDIO_SIZE_MB": "50",
-    "EVIDENCE_BUCKET": "sos-evidence",
-    "CCTV_BUCKET": "cctv-footage",
-    "APP_ENV": "production",
-    "APP_HOST": "0.0.0.0",
-    "APP_PORT": "8000",
-    "ENABLE_HARDWARE_SERIAL": "true",
-    "ENABLE_REALTIME_AUDIT": "true",
-    "ENABLE_OFFLINE_QUEUE": "true",
-    "LOG_LEVEL": "INFO"
-  },
-  "github": {
-    "enabled": true,
-    "autoAlias": true,
-    "silent": false
-  },
   "headers": [
     {
       "source": "/(.*)",
@@ -59,10 +42,6 @@
         {
           "key": "X-Frame-Options",
           "value": "DENY"
-        },
-        {
-          "key": "X-XSS-Protection",
-          "value": "1; mode=block"
         },
         {
           "key": "Referrer-Policy",
