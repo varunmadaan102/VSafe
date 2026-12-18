@@ -20,7 +20,7 @@ validation still need to be verified.
 
 ## Required before launch
 
-1. Require the GitHub Actions checks in `.github/workflows/ci.yml`, including backend tests, Python compilation, frontend lint, and a production build. Run migration checks and Docker builds with the pinned dependencies as separate release checks.
+1. Require the GitHub Actions checks in `.github/workflows/ci.yml`, including backend tests, Python compilation, frontend lint/build, production dependency audit, and the mocked auth-recovery browser test. Run Docker builds with the pinned dependencies as a separate release check.
 2. Apply database and Supabase SQL migrations to a dedicated staging project; test RLS and private storage access using separate user accounts.
 3. Configure production secrets, a real SMS/email delivery provider with secure contact acknowledgments, exact HTTPS CORS origins, private buckets with size/MIME limits, backups, rate limiting, and error monitoring. Until contact delivery is implemented and verified, limit use to a clearly labeled demo/closed beta; users must not rely on it for emergency notification.
 4. Verify Vercel routing, authentication redirects for the configured Supabase signing method, evidence flows, incident/audit behavior, and ESP32 Web Serial behavior in staging.

@@ -23,7 +23,7 @@ vsafe/
 │       ├── cctv.py             # Opt-in CCTV registry, incident matching, authorized requests
 │       └── audit.py            # Read-only immutable audit log feed
 ├── alembic/                    # Alembic PostgreSQL migrations
-├── web/                        # Next.js 14+ (App Router, TypeScript, Tailwind CSS, Lucide Icons)
+├── web/                        # Next.js 15 (App Router, TypeScript, Tailwind CSS, Lucide Icons)
 │   ├── src/
 │   │   ├── app/                # Pages & layouts
 │   │   ├── components/         # Modular UI, Hardware Drawer, Map, Evidence, Admin consoles
@@ -96,6 +96,16 @@ By default, the suite uses local SQLite and mocked storage; it does not require 
 
 For live integration testing, use `tests\.env.test` with a dedicated test Supabase project and test accounts only. Never point write-capable tests at production. That environment file is ignored by Git.
 
+The frontend auth-recovery browser test uses mocked Supabase/API responses and does not require credentials:
+
+```powershell
+cd web
+npx playwright install chromium
+npm run test:e2e
+```
+
+This smoke test does not replace staging verification against a dedicated Supabase project.
+
 ## Supabase Setup
 
 1. Create project at [supabase.com](https://supabase.com)
@@ -160,7 +170,7 @@ before deployment.
 ## Tech Stack
 
 - **Backend**: FastAPI, SQLAlchemy 2.0, Alembic, PostgreSQL (Supabase)
-- **Frontend**: Next.js 14, React 18, TypeScript, Tailwind CSS, Leaflet
+- **Frontend**: Next.js 15.5, React 19, TypeScript, Tailwind CSS, Leaflet
 - **Auth**: Supabase Auth (JWT)
 - **Storage**: Supabase Storage (direct upload, bypasses Vercel 4.5MB limit)
 - **Real-time**: Server-Sent Events (SSE) for audit trail

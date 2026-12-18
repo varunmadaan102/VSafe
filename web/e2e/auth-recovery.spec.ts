@@ -1,0 +1,81 @@
+import { expect, test } from "@playwright/test";
+
+const now = Math.floor(Date.now() / 1000);
+const userId = "00000000-0000-0000-0000-000000000001";
+const email = "preview@example.test";
+const base64Url = (value: Record<string, unknown>) =>
+  Buffer.from(JSON.stringify(value)).toString("base64url");
+const accessToken = [
+  base64Url({ alg: "HS256", typ: "JWT" }),
+  base64Url({
+    sub: userId,
+    aud: "authenticated",
+    email,
+    exp: now + 3600,
+    iat: now,
+  }),
+  "preview-signature",
+].join(".");
+
+test("shows retry and sign-out when the API profile lookup fails after login", async ({ page }) => {
+  let profileLookups = 0;
+  const timestamp = new Date().toISOString();
+
+  await page.route("**/auth/v1/token**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        access_token: accessToken,
+        token_type: "bearer",
+        expires_in: 3600,
+        refresh_token: "preview-refresh-token",
+        user: {
+          id: userId,
+          aud: "authenticated",
+          role: "authenticated",
+          email,
+          email_confirmed_at: timestamp,
+          phone: "",
+          app_metadata: { provider: "email", providers: ["email"] },
+          user_metadata: {},
+          identities: [],
+          created_at: timestamp,
+          updated_at: timestamp,
+          is_anonymous: false,
+        },
+      }),
+    });
+  });
+
+  await page.route("**/auth/v1/logout**", (route) => route.fulfill({ status: 204 }));
+  await page.route("**/api/users/me", async (route) => {
+    profileLookups += 1;
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ detail: "Unable to validate access token" }),
+    });
+  });
+
+  await page.goto("/");
+  await page.locator('input[type="email"]').fill(email);
+  await page.locator('input[type="password"]').fill("demo-password");
+  await page.getByRole("button", { name: "Sign In" }).click();
+
+  const accountError = page
+    .locator('div[role="alert"]')
+    .filter({ hasText: "You're signed in, but your VSafe profile did not load." });
+  await expect(accountError).toContainText("You're signed in, but your VSafe profile did not load.");
+  await expect(accountError).toContainText("Unable to validate access token");
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(profileLookups).toBe(1);
+
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(accountError).toBeVisible();
+  expect(profileLookups).toBe(2);
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(accountError).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Sign In" })).toBeVisible();
+});

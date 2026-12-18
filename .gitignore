@@ -20,6 +20,9 @@ web/.next/
 web/out/
 web/coverage/
 web/tsconfig.tsbuildinfo
+web/test-results/
+web/playwright-report/
+web/playwright/.cache/
 .vscode/
 .impeccable/hook.cache.json
 web/.impeccable/hook.cache.json

@@ -50,15 +50,15 @@ Full-stack personal safety and evidence-preservation platform built for hackatho
 ### Core Framework
 | Component | Version | Purpose |
 |-----------|---------|---------|
-| **Next.js** | 14.2.15 | React framework with App Router |
-| **React** | 18.3.1 | UI library |
-| **React DOM** | 18.3.1 | React renderer for DOM |
+| **Next.js** | 15.5.31 | React framework with App Router |
+| **React** | 19.2.9 | UI library |
+| **React DOM** | 19.2.9 | React renderer for DOM |
 
 ### Styling & UI
 | Component | Version | Purpose |
 |-----------|---------|---------|
 | **Tailwind CSS** | 3.4.14 | Utility-first CSS framework |
-| **PostCSS** | 8.4.47 | CSS processing |
+| **PostCSS** | 8.5.35 | CSS processing |
 | **Autoprefixer** | 10.4.20 | Vendor prefix automation |
 | **Lucide React** | 0.447.0 | Icon library |
 | **clsx** | 2.1.1 | Conditional className utility |
@@ -82,7 +82,7 @@ Full-stack personal safety and evidence-preservation platform built for hackatho
 |-----------|---------|---------|
 | **TypeScript** | 5.6.3 | Static typing |
 | **ESLint** | 8.57.1 | Code linting |
-| **eslint-config-next** | 14.2.15 | Next.js ESLint config |
+| **eslint-config-next** | 15.5.31 | Next.js ESLint config |
 
 ---
 
