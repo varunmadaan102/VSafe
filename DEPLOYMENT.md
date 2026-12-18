@@ -106,7 +106,7 @@ Frontend variables (Production and Preview as appropriate):
 |----------|-------|
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key |
-| `NEXT_PUBLIC_API_URL` | Leave unset for the shared Vercel Services origin; local development uses `http://localhost:8000` |
+| `NEXT_PUBLIC_API_URL` | Leave unset for the shared Vercel Services origin; local development may use `http://localhost:8000`. Never set a loopback URL in Vercel because it points to the visitor's device. |
 
 Set `FRONTEND_URL` and `ALLOWED_ORIGINS` to the exact HTTPS origin used by each environment; do not use `*`. Configure Supabase Auth's site URL and redirect allowlist for the deployed domain. Avoid enabling Preview deployments until their environment variables and Supabase redirect URLs are configured.
 

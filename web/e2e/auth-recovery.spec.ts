@@ -79,3 +79,67 @@ test("shows retry and sign-out when the API profile lookup fails after login", a
   await expect(accountError).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Sign In" })).toBeVisible();
 });
+
+test("shares the Supabase session with workspace controls", async ({ page }) => {
+  const timestamp = new Date().toISOString();
+
+  await page.route("**/auth/v1/token**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        access_token: accessToken,
+        token_type: "bearer",
+        expires_in: 3600,
+        refresh_token: "preview-refresh-token",
+        user: {
+          id: userId,
+          aud: "authenticated",
+          role: "authenticated",
+          email,
+          email_confirmed_at: timestamp,
+          phone: "",
+          app_metadata: { provider: "email", providers: ["email"] },
+          user_metadata: {},
+          identities: [],
+          created_at: timestamp,
+          updated_at: timestamp,
+          is_anonymous: false,
+        },
+      }),
+    });
+  });
+
+  await page.route("**/auth/v1/logout**", (route) => route.fulfill({ status: 204 }));
+  await page.route("**/api/**", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "[]" })
+  );
+  await page.route("**/api/incidents/active", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "null" })
+  );
+  await page.route("**/api/users/me", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: userId,
+        supabase_user_id: userId,
+        email,
+        full_name: "Preview User",
+        role: "user",
+        profile_completed: true,
+        created_at: timestamp,
+      }),
+    })
+  );
+
+  await page.goto("/");
+  await page.locator('input[type="email"]').fill(email);
+  await page.locator('input[type="password"]').fill("demo-password");
+  await page.getByRole("button", { name: "Sign In" }).click();
+
+  const signOutButton = page.getByRole("button", { name: "Sign Out", exact: true });
+  await expect(signOutButton).toBeVisible();
+  await signOutButton.click();
+  await expect(page.getByRole("button", { name: "Sign In" })).toBeVisible();
+});

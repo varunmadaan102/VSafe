@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import {
   User,
@@ -18,14 +18,13 @@ import { api } from "@/lib/api";
 import { serialParser } from "@/lib/serialParser";
 import { useOfflineQueue } from "@/hooks/useOfflineQueue";
 import { HardwareDrawer } from "./HardwareDrawer";
-import { supabase } from "@/lib/supabase";
+import type { User as VSafeUser } from "@/types";
 
-export function StatusBar() {
-  const [user, setUser] = useState<any>(null);
+export function StatusBar({ user, onSignOut }: { user: VSafeUser; onSignOut: () => Promise<void> }) {
   const [hardwareDrawerOpen, setHardwareDrawerOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [hardwareConnected, setHardwareConnected] = useState(false);
-  const { queueCount, isProcessing } = useOfflineQueue();
+  const { queueCount, isProcessing, processQueue } = useOfflineQueue();
 
   // Check online status
   useEffect(() => {
@@ -50,25 +49,7 @@ export function StatusBar() {
     return () => clearInterval(interval);
   }, []);
 
-  // Load user from Supabase
-  useEffect(() => {
-    const getUser = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      setUser(user);
-    };
-    getUser();
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      setUser(session?.user ?? null);
-    });
-    return () => subscription.unsubscribe();
-  }, []);
-
-  const userRole = (user as any)?.role || "user";
-
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    setUser(null);
-  };
+  const userRole = user.role || "user";
 
   return (
     <>
@@ -104,18 +85,22 @@ export function StatusBar() {
               )}>
                 {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
                 <span>{isOnline ? "Online" : "Offline"}</span>
-                {!isOnline && queueCount > 0 && (
+                {queueCount > 0 && (
                   <span className="badge bg-amber-500/20 text-amber-400 border-amber-500/30 ml-1">
                     {queueCount} queued
                   </span>
                 )}
-                {!isOnline && (
+                {isOnline && queueCount > 0 && (
                   <button
-                    onClick={() => window.location.reload()}
-                    className="ml-2 text-xs text-amber-400 hover:text-amber-300 underline"
+                    onClick={() => void processQueue()}
+                    disabled={isProcessing}
+                    className="ml-2 text-xs text-amber-400 hover:text-amber-300 underline disabled:opacity-50"
                   >
-                    Sync Now
+                    {isProcessing ? "Syncing..." : "Sync Now"}
                   </button>
+                )}
+                {!isOnline && queueCount > 0 && (
+                  <span className="ml-2 text-xs text-amber-400">Reconnect to sync</span>
                 )}
               </div>
 
@@ -144,7 +129,7 @@ export function StatusBar() {
               )}
               {user && (
                 <button
-                  onClick={handleSignOut}
+                  onClick={() => void onSignOut()}
                   className="btn-outline px-3 py-1.5 text-xs"
                 >
                   Sign Out

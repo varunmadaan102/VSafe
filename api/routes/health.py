@@ -24,6 +24,7 @@ async def health_check(db: Session = Depends(get_db)):
         db.execute(text("SELECT 1"))
         db_status = "connected"
     except SQLAlchemyError:
+        db.rollback()
         logger.exception("Database health check failed")
 
     supabase_status = "unknown"
@@ -56,5 +57,6 @@ async def readiness_check(db: Session = Depends(get_db)):
         db.execute(text("SELECT 1"))
         return {"ready": True}
     except SQLAlchemyError:
+        db.rollback()
         logger.exception("Database readiness check failed")
         return JSONResponse(status_code=503, content={"ready": False})

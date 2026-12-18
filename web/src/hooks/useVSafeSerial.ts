@@ -106,7 +106,6 @@ export function useVSafeSerial(): [VSafeSerialState, VSafeSerialActions] {
   const readerRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
   const bufferRef = useRef<string>('');
   const keepReadingRef = useRef<boolean>(false);
-  const supabaseChannelRef = useRef<any>(null);
 
   // State
   const [connected, setConnected] = useState(false);
@@ -388,32 +387,7 @@ export function useVSafeSerial(): [VSafeSerialState, VSafeSerialActions] {
       if (portRef.current) {
         portRef.current.close().catch(() => {});
       }
-      if (supabaseChannelRef.current) {
-        supabaseChannelRef.current.unsubscribe();
-      }
     };
-  }, []);
-
-  // ========================================================================
-  // REALTIME SUBSCRIPTION (optional - for dashboard sync across tabs)
-  // ========================================================================
-  useEffect(() => {
-    if (!supabase) return;
-
-    const channel = supabase
-      .channel('sos_events_realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'sos_events', filter: `device_id=eq.${DEVICE_ID}` },
-        (payload) => {
-          console.log('[VSafe] Realtime update:', payload);
-          // Could trigger UI refresh here
-        }
-      )
-      .subscribe();
-
-    supabaseChannelRef.current = channel;
-    return () => { channel.unsubscribe(); };
   }, []);
 
   // ========================================================================

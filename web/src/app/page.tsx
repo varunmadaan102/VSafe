@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { createBrowserClient } from "@supabase/ssr";
 import { User as UserIcon, Loader2, Shield, Key, Mail, Lock, UserPlus, AlertCircle, CheckCircle2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { supabase } from "@/lib/supabase";
 import { useToast } from "@/components/ui/toaster";
 import { StatusBar } from "@/components/StatusBar";
 import { WorkspaceTabs } from "@/components/WorkspaceTabs";
@@ -12,11 +12,6 @@ import { SafetyMapWorkspace } from "@/components/SafetyMap";
 import { EvidenceVaultWorkspace } from "@/components/EvidenceVault";
 import { ResponderWorkspace } from "@/components/ResponderWorkspace";
 import type { WorkspaceId, User } from "@/types";
-
-const supabase = createBrowserClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
 
 export default function Home() {
   const { toast } = useToast();
@@ -346,7 +341,7 @@ export default function Home() {
   // Main App Layout
   return (
     <div className="min-h-screen bg-obsidian-DEFAULT flex flex-col">
-      <StatusBar />
+      <StatusBar user={user} onSignOut={handleSignOut} />
       <WorkspaceTabs
         activeWorkspace={activeWorkspace}
         onChange={setActiveWorkspace}

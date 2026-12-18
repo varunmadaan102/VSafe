@@ -17,7 +17,24 @@ import type {
   EvidenceConfirmRequest,
 } from "@/types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
+const configuredApiBase = process.env.NEXT_PUBLIC_API_URL?.trim() ?? "";
+const API_BASE = (() => {
+  if (!configuredApiBase || process.env.NODE_ENV !== "production") return configuredApiBase;
+
+  try {
+    const hostname = new URL(configuredApiBase).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const isLoopback =
+      hostname === "localhost" ||
+      hostname.endsWith(".localhost") ||
+      hostname === "::1" ||
+      hostname === "0.0.0.0" ||
+      /^127(?:\.\d{1,3}){3}$/.test(hostname);
+
+    return isLoopback ? "" : configuredApiBase;
+  } catch {
+    return configuredApiBase;
+  }
+})();
 
 class ApiClient {
   private accessToken: string | null = null;
