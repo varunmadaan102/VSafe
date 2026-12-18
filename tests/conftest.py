@@ -135,7 +135,6 @@ def require_test_environment(request):
         "SUPABASE_URL",
         "SUPABASE_ANON_KEY",
         "SUPABASE_SERVICE_ROLE_KEY",
-        "SUPABASE_JWT_SECRET",
         "SECRET_KEY",
         "TEST_USER_EMAIL",
         "TEST_USER_PASSWORD",

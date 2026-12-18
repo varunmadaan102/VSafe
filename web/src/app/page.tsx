@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { createBrowserClient } from "@supabase/ssr";
 import { User as UserIcon, Loader2, Shield, Key, Mail, Lock, UserPlus, AlertCircle, CheckCircle2 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -32,52 +32,99 @@ export default function Home() {
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceId>("companion");
   const [hasActiveIncident, setHasActiveIncident] = useState(false);
   const [incidentMode, setIncidentMode] = useState<"silent" | "alarm">("alarm");
+  const [accountLoadError, setAccountLoadError] = useState<string | null>(null);
+  const profileRequestId = useRef(0);
+  const profileLoadRef = useRef<{ token: string; promise: Promise<boolean> } | null>(null);
 
-  const loadUser = useCallback(async () => {
-    try {
-      const userData = await api.getCurrentUser();
-      setUser(userData);
-      if (!userData.profile_completed) {
-        setAuthMode("profile");
-      }
-    } catch (error) {
+  const loadUser = useCallback((accessToken: string | null): Promise<boolean> => {
+    if (!accessToken) {
+      profileRequestId.current += 1;
+      profileLoadRef.current = null;
+      api.setToken(null);
       setUser(null);
-      toast({
-        title: "Unable to load account",
-        description: (error as Error).message,
-        variant: "error",
-      });
+      setAccountLoadError(null);
+      return Promise.resolve(true);
     }
+
+    const activeRequest = profileLoadRef.current;
+    if (activeRequest?.token === accessToken) {
+      return activeRequest.promise;
+    }
+
+    const requestId = ++profileRequestId.current;
+    api.setToken(accessToken);
+    setAccountLoadError(null);
+    const promise = (async () => {
+      try {
+        const userData = await api.getCurrentUser();
+        if (requestId !== profileRequestId.current) return false;
+        setUser(userData);
+        if (!userData.profile_completed) {
+          setAuthMode("profile");
+        }
+        return true;
+      } catch (error) {
+        if (requestId !== profileRequestId.current) return false;
+        setUser(null);
+        const message = error instanceof Error ? error.message : "The service could not be reached.";
+        setAccountLoadError(message);
+        toast({
+          title: "Unable to load account",
+          description: message,
+          variant: "error",
+        });
+        return false;
+      }
+    })();
+    const request = { token: accessToken, promise };
+    profileLoadRef.current = request;
+    void promise.finally(() => {
+      if (profileLoadRef.current === request) {
+        profileLoadRef.current = null;
+      }
+    });
+    return promise;
   }, [toast]);
 
   // Initialize auth
   useEffect(() => {
     const initAuth = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      api.setToken(session?.access_token ?? null);
-      if (session?.user) {
-        await loadUser();
+      try {
+        const { data: { session }, error } = await supabase.auth.getSession();
+        if (error) throw error;
+        if (session?.user) {
+          await loadUser(session.access_token);
+        } else {
+          await loadUser(null);
+        }
+      } catch (error) {
+        toast({
+          title: "Unable to restore session",
+          description: error instanceof Error ? error.message : "The authentication service is unavailable.",
+          variant: "error",
+        });
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
     void initAuth();
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      api.setToken(session?.access_token ?? null);
       if (session?.user) {
-        queueMicrotask(() => void loadUser());
+        queueMicrotask(() => void loadUser(session.access_token));
       } else {
-        setUser(null);
+        void loadUser(null);
       }
       setLoading(false);
     });
 
     return () => subscription.unsubscribe();
-  }, [loadUser]);
+  }, [loadUser, toast]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
+    setAccountLoadError(null);
     try {
       if (authMode === "login") {
         const { data, error } = await supabase.auth.signInWithPassword({
@@ -85,6 +132,9 @@ export default function Home() {
           password: formData.password,
         });
         if (error) throw error;
+        if (data.session) {
+          await loadUser(data.session.access_token);
+        }
       } else if (authMode === "signup") {
         const { data, error } = await supabase.auth.signUp({
           email: formData.email,
@@ -92,10 +142,10 @@ export default function Home() {
         });
         if (error) throw error;
         if (data.session) {
-          api.setToken(data.session.access_token);
-          await loadUser();
-          setAuthMode("profile");
-          toast({ title: "Account Created", description: "Please complete your profile", variant: "success" });
+          const accountLoaded = await loadUser(data.session.access_token);
+          if (accountLoaded) {
+            toast({ title: "Account Created", description: "Please complete your profile", variant: "success" });
+          }
         } else {
           toast({
             title: "Check your email",
@@ -117,10 +167,30 @@ export default function Home() {
   };
 
   const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    api.setToken(null);
-    setUser(null);
-    setAuthMode("login");
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+      await loadUser(null);
+      setAuthMode("login");
+    } catch (error) {
+      toast({
+        title: "Unable to sign out",
+        description: error instanceof Error ? error.message : "The authentication service is unavailable.",
+        variant: "error",
+      });
+    }
+  };
+
+  const retryAccountLoad = async () => {
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      await loadUser(data.session?.access_token ?? null);
+    } catch (error) {
+      setAccountLoadError(
+        error instanceof Error ? error.message : "The authentication service is unavailable."
+      );
+    }
   };
 
   // Check for active incident periodically (fallback for non-hardware users)
@@ -162,6 +232,35 @@ export default function Home() {
             <h1 className="text-2xl font-bold text-slate-100">VSafe</h1>
             <p className="text-slate-400 mt-1">Personal Safety Platform</p>
           </div>
+
+          {accountLoadError && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="mb-4 rounded-lg border border-red-800 bg-red-950/40 p-4 text-sm"
+            >
+              <p className="font-semibold text-red-100">
+                You&apos;re signed in, but your VSafe profile did not load.
+              </p>
+              <p className="mt-1 break-words text-red-200">{accountLoadError}</p>
+              <div className="mt-3 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => void retryAccountLoad()}
+                  className="font-medium text-red-100 underline underline-offset-2 hover:text-white"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="font-medium text-red-100 underline underline-offset-2 hover:text-white"
+                >
+                  Sign out
+                </button>
+              </div>
+            </div>
+          )}
 
           <form onSubmit={handleAuthSubmit} className="space-y-4">
             {authMode !== "profile" && (

@@ -33,7 +33,6 @@ function AudioPlayer({ src, evidence }: AudioPlayerProps) {
   const [volume, setVolume] = useState(1);
   const [waveformData, setWaveformData] = useState<number[]>([]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const animationRef = useRef<number>();
 
   // Generate waveform visualization
   useEffect(() => {

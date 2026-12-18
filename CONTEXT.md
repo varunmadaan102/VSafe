@@ -213,8 +213,8 @@ Status Bar → CPU Icon → Hardware Drawer → Connect ESP32 (Web Serial) / Sim
 SUPABASE_URL=https://xxx.supabase.co
 SUPABASE_ANON_KEY=xxx
 SUPABASE_SERVICE_ROLE_KEY=xxx
-SUPABASE_JWT_SECRET=xxx
-DATABASE_URL=postgresql+psycopg2://postgres:xxx@db.xxx.supabase.co:5432/postgres
+# SUPABASE_JWT_SECRET is only needed for legacy HS256 signing; asymmetric signing uses Supabase JWKS.
+DATABASE_URL=postgresql+psycopg://postgres:xxx@db.xxx.supabase.co:5432/postgres
 SECRET_KEY=xxx (32+ chars)
 ALLOWED_ORIGINS=["http://localhost:3000","https://app.vercel.app"]
 FRONTEND_URL=http://localhost:3000

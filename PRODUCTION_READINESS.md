@@ -10,6 +10,7 @@ validation still need to be verified.
 - API writes commit on success and roll back on request failure.
 - User roles are assigned server-side; clients cannot self-select the admin role.
 - API routes are mounted under `/api`, and health/readiness endpoints report dependency failures.
+- Authentication verifies Supabase issuer and audience claims, supports legacy HS256 when configured, and verifies ES256/RS256 tokens through cached Supabase JWKS keys.
 - Evidence and CCTV storage reads are streamed and bounded by configured size limits; evidence upload uses signed URLs.
 - SOS records include an owner ID and RLS restricts access to that owner. Apply the included migration to existing Supabase projects.
 - Database constraints now prevent duplicate active incidents per user, multiple primary contacts, and invalid incident coordinates. Resolve duplicate active incidents before applying the latest Alembic migration.
@@ -19,11 +20,11 @@ validation still need to be verified.
 
 ## Required before launch
 
-1. Run backend tests, frontend lint/build, Alembic checks, and Docker builds with the pinned dependencies.
+1. Require the GitHub Actions checks in `.github/workflows/ci.yml`, including backend tests, Python compilation, frontend lint, and a production build. Run migration checks and Docker builds with the pinned dependencies as separate release checks.
 2. Apply database and Supabase SQL migrations to a dedicated staging project; test RLS and private storage access using separate user accounts.
-3. Configure production secrets, a real SMS/email delivery provider with secure contact acknowledgments, exact HTTPS CORS origins, private buckets with size/MIME limits, backups, rate limiting, and error monitoring.
-4. Verify Vercel routing, authentication redirects, evidence flows, incident/audit behavior, and ESP32 Web Serial behavior in staging.
-5. Run integration tests only with `tests/.env.test` configured for a dedicated test Supabase project and separate test accounts.
+3. Configure production secrets, a real SMS/email delivery provider with secure contact acknowledgments, exact HTTPS CORS origins, private buckets with size/MIME limits, backups, rate limiting, and error monitoring. Until contact delivery is implemented and verified, limit use to a clearly labeled demo/closed beta; users must not rely on it for emergency notification.
+4. Verify Vercel routing, authentication redirects for the configured Supabase signing method, evidence flows, incident/audit behavior, and ESP32 Web Serial behavior in staging.
+5. Run integration tests only with `tests/.env.test` configured for a dedicated test Supabase project and separate test accounts. The backend JWT unit tests do not replace this live verification.
 
 Live Supabase policies/migrations, Vercel deployment, Docker images, full
 integration tests, and physical ESP32 behavior have not been verified from this

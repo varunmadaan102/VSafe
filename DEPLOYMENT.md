@@ -63,7 +63,8 @@ FOR SELECT USING (auth.uid()::text = (storage.foldername(name))[1]);
 - `Project URL` → `SUPABASE_URL`
 - `anon` public key → `SUPABASE_ANON_KEY`
 - `service_role` secret key → `SUPABASE_SERVICE_ROLE_KEY`
-- **JWT Secret** (Settings → API → JWT Settings) → `SUPABASE_JWT_SECRET`
+- For legacy HS256 signing only, **JWT Secret** (Settings → API → JWT Settings) → `SUPABASE_JWT_SECRET`.
+  With asymmetric signing keys, leave this unset; the API verifies against Supabase's public JWKS endpoint.
 
 ---
 
@@ -88,7 +89,7 @@ Backend variables (Production):
 | `SUPABASE_URL` | `https://your-project.supabase.co` |
 | `SUPABASE_ANON_KEY` | Supabase anon key |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service-role key; backend only |
-| `SUPABASE_JWT_SECRET` | Supabase JWT secret |
+| `SUPABASE_JWT_SECRET` | Legacy HS256 only; omit when using asymmetric signing keys |
 | `SECRET_KEY` | Unique random value with at least 32 characters |
 | `ALLOWED_ORIGINS` | Exact HTTPS origin for the deployed app |
 | `FRONTEND_URL` | Exact HTTPS origin for the deployed app |
@@ -219,7 +220,7 @@ Vercel Services are in Beta and provider quotas/pricing can change. Review the c
 ## 9. Security Checklist
 
 - [ ] `SECRET_KEY` is 32+ random characters
-- [ ] `SUPABASE_JWT_SECRET` matches Supabase project
+- [ ] JWT verification is configured for the active Supabase signing method (legacy HS256 secret or asymmetric JWKS)
 - [ ] `ALLOWED_ORIGINS` only includes your domain
 - [ ] RLS policies enabled on all tables
 - [ ] Storage buckets are private (except safety-photos)

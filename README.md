@@ -124,7 +124,7 @@ For live integration testing, use `tests\.env.test` with a dedicated test Supaba
 | `SUPABASE_URL` | Supabase project URL |
 | `SUPABASE_ANON_KEY` | Supabase anonymous key |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (backend only) |
-| `SUPABASE_JWT_SECRET` | JWT secret from Supabase dashboard |
+| `SUPABASE_JWT_SECRET` | Legacy HS256 signing only; omit for asymmetric Supabase signing keys |
 | `DATABASE_URL` | PostgreSQL connection string (Supabase) |
 | `SECRET_KEY` | 32+ char random string |
 | `ALLOWED_ORIGINS` | Comma-separated allowed origins |

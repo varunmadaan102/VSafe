@@ -1,7 +1,9 @@
 import ipaddress
+import time
 import uuid
-from datetime import datetime, timedelta
-from typing import Optional, List
+from typing import Any, Optional
+
+import httpx
 from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import jwt, JWTError
@@ -16,11 +18,108 @@ from api.schemas import UserResponse
 
 settings = get_settings()
 security = HTTPBearer(auto_error=False)
+_ASYMMETRIC_ALGORITHMS = {"ES256", "RS256"}
+_JWKS_CACHE_TTL_SECONDS = 300
+_JWKS_REFRESH_COOLDOWN_SECONDS = 15
+_jwks_cache: dict[str, tuple[float, float, list[dict[str, Any]]]] = {}
+_supabase_issuer = f"{settings.supabase_url.rstrip('/')}/auth/v1"
 
 
 class AuthError(HTTPException):
     def __init__(self, detail: str = "Authentication failed"):
         super().__init__(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+
+
+async def _load_supabase_jwks(force_refresh: bool = False) -> list[dict[str, Any]]:
+    base_url = settings.supabase_url.rstrip("/")
+    now = time.monotonic()
+    cached = _jwks_cache.get(base_url)
+    if cached:
+        expires_at, fetched_at, keys = cached
+        if now < expires_at and (
+            not force_refresh or now - fetched_at < _JWKS_REFRESH_COOLDOWN_SECONDS
+        ):
+            return keys
+
+    url = f"{base_url}/auth/v1/.well-known/jwks.json"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to validate access token",
+        ) from exc
+
+    keys = payload.get("keys") if isinstance(payload, dict) else None
+    if not isinstance(keys, list) or not keys or not all(isinstance(key, dict) for key in keys):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to validate access token",
+        )
+
+    _jwks_cache[base_url] = (
+        now + _JWKS_CACHE_TTL_SECONDS,
+        now,
+        keys,
+    )
+    return keys
+
+
+async def _verify_supabase_token(token: str) -> dict[str, Any]:
+    try:
+        header = jwt.get_unverified_header(token)
+    except JWTError as exc:
+        raise AuthError("Invalid access token") from exc
+
+    algorithm = header.get("alg")
+    try:
+        if algorithm == "HS256":
+            if settings.algorithm != "HS256":
+                raise AuthError("Unsupported access token algorithm")
+            if not settings.supabase_jwt_secret:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Legacy token verification is not configured",
+                )
+            return jwt.decode(
+                token,
+                settings.supabase_jwt_secret,
+                algorithms=["HS256"],
+                audience="authenticated",
+                issuer=_supabase_issuer,
+            )
+
+        if algorithm not in _ASYMMETRIC_ALGORITHMS:
+            raise AuthError("Unsupported access token algorithm")
+
+        key_id = header.get("kid")
+        if not isinstance(key_id, str) or not key_id:
+            raise AuthError("Invalid access token signing key")
+
+        keys = await _load_supabase_jwks()
+        signing_key = next((key for key in keys if key.get("kid") == key_id), None)
+        if signing_key is None:
+            keys = await _load_supabase_jwks(force_refresh=True)
+            signing_key = next((key for key in keys if key.get("kid") == key_id), None)
+        if signing_key is None:
+            raise AuthError("Invalid access token signing key")
+        if signing_key.get("use", "sig") != "sig":
+            raise AuthError("Invalid access token signing key")
+        if signing_key.get("alg") not in (None, algorithm):
+            raise AuthError("Invalid access token signing key")
+
+        return jwt.decode(
+            token,
+            signing_key,
+            algorithms=[algorithm],
+            audience="authenticated",
+            issuer=_supabase_issuer,
+        )
+    except JWTError as exc:
+        raise AuthError("Invalid access token") from exc
 
 
 async def get_current_user(
@@ -32,15 +131,7 @@ async def get_current_user(
 
     token = credentials.credentials
 
-    try:
-        payload = jwt.decode(
-            token,
-            settings.supabase_jwt_secret,
-            algorithms=[settings.algorithm],
-            audience="authenticated",
-        )
-    except JWTError as e:
-        raise AuthError(f"Invalid token: {str(e)}")
+    payload = await _verify_supabase_token(token)
 
     supabase_user_id = payload.get("sub")
     if not supabase_user_id:
@@ -79,7 +170,7 @@ async def get_current_user_optional(
         return None
     try:
         return await get_current_user(credentials, db)
-    except HTTPException:
+    except AuthError:
         return None
 
 

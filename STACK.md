@@ -19,7 +19,7 @@ Full-stack personal safety and evidence-preservation platform built for hackatho
 |-----------|---------|---------|
 | **SQLAlchemy** | 2.0.36 | Modern ORM with async support |
 | **Alembic** | 1.13.2 | Database migration management |
-| **psycopg2-binary** | 2.9.10 | PostgreSQL adapter |
+| **psycopg[binary]** | 3.2.3 | PostgreSQL adapter |
 | **PostgreSQL** | 15+ (Supabase) | Primary database |
 
 ### Authentication & Security
