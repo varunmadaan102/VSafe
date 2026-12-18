@@ -1,0 +1,25 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+tests/.env.test
+web/.env.local
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Next.js
+web/node_modules/
+web/.next/
+web/out/
+web/coverage/
+web/tsconfig.tsbuildinfo
+.vscode/
+.impeccable/hook.cache.json
+web/.impeccable/hook.cache.json

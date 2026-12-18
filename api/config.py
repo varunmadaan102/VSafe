@@ -1,0 +1,111 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import List, Optional
+from urllib.parse import urlsplit
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[1] / ".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_env: str = Field(default="development", alias="APP_ENV")
+    app_host: str = Field(default="0.0.0.0", alias="APP_HOST")
+    app_port: int = Field(default=8000, alias="APP_PORT")
+    frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
+
+    # Database (Supabase PostgreSQL)
+    database_url: str = Field(alias="DATABASE_URL")
+
+    @field_validator("database_url")
+    @classmethod
+    def use_psycopg_three_driver(cls, value: str) -> str:
+        url = make_url(value)
+        if url.drivername in {"postgres", "postgresql", "postgresql+psycopg2"}:
+            return url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
+        return value
+
+    # Supabase
+    supabase_url: str = Field(alias="SUPABASE_URL")
+    supabase_anon_key: str = Field(alias="SUPABASE_ANON_KEY")
+    supabase_service_role_key: str = Field(alias="SUPABASE_SERVICE_ROLE_KEY")
+    supabase_jwt_secret: str = Field(alias="SUPABASE_JWT_SECRET")
+
+    # Security
+    secret_key: str = Field(alias="SECRET_KEY")
+    algorithm: str = Field(default="HS256", alias="ALGORITHM")
+    access_token_expire_minutes: int = Field(default=60, alias="ACCESS_TOKEN_EXPIRE_MINUTES")
+
+    # CORS
+    allowed_origins: str = Field(
+        default="http://localhost:3000",
+        alias="ALLOWED_ORIGINS",
+    )
+
+    # File Upload
+    max_audio_size_mb: int = Field(default=50, alias="MAX_AUDIO_SIZE_MB", ge=1, le=500)
+    max_cctv_size_mb: int = Field(default=100, alias="MAX_CCTV_SIZE_MB", ge=1, le=2000)
+    evidence_bucket: str = Field(default="sos-evidence", alias="EVIDENCE_BUCKET")
+    cctv_bucket: str = Field(default="cctv-footage", alias="CCTV_BUCKET")
+
+    @property
+    def max_audio_size_bytes(self) -> int:
+        return self.max_audio_size_mb * 1024 * 1024
+
+    @property
+    def max_cctv_size_bytes(self) -> int:
+        return self.max_cctv_size_mb * 1024 * 1024
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.lower() == "production"
+
+    @property
+    def is_test(self) -> bool:
+        return self.app_env.lower() == "test"
+
+    @property
+    def cors_origins(self) -> List[str]:
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.allowed_origins.split(",")
+            if origin.strip()
+        ]
+
+    @model_validator(mode="after")
+    def validate_production_urls(self):
+        if not self.is_production:
+            return self
+
+        frontend = urlsplit(self.frontend_url)
+        if frontend.scheme != "https" or not frontend.netloc or frontend.path not in ("", "/"):
+            raise ValueError("FRONTEND_URL must be an HTTPS origin in production")
+
+        origins = self.cors_origins
+        if not origins:
+            raise ValueError("ALLOWED_ORIGINS must contain at least one production origin")
+        for origin in origins:
+            parsed = urlsplit(origin)
+            if (
+                origin == "*"
+                or parsed.scheme != "https"
+                or not parsed.netloc
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+                or parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+            ):
+                raise ValueError("ALLOWED_ORIGINS must contain only HTTPS production origins")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

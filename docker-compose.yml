@@ -1,0 +1,71 @@
+# VSafe Local Production-like Development Environment
+# Usage: docker-compose up --build
+
+services:
+  # PostgreSQL Database (mirrors Supabase)
+  postgres:
+    image: postgres:16-alpine
+    container_name: vsafe-postgres
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Backend API
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    container_name: vsafe-api
+    environment:
+      - APP_ENV=development
+      - APP_HOST=0.0.0.0
+      - APP_PORT=8000
+      - DATABASE_URL=postgresql+psycopg://postgres:postgres@postgres:5432/postgres
+      - SUPABASE_URL=${SUPABASE_URL:?Set SUPABASE_URL in .env}
+      - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY:?Set SUPABASE_ANON_KEY in .env}
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY:?Set SUPABASE_SERVICE_ROLE_KEY in .env}
+      - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET:?Set SUPABASE_JWT_SECRET in .env}
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
+      - ALLOWED_ORIGINS=http://localhost:3000,http://localhost:8000
+      - FRONTEND_URL=http://localhost:3000
+      - MAX_AUDIO_SIZE_MB=50
+      - EVIDENCE_BUCKET=sos-evidence
+      - CCTV_BUCKET=cctv-footage
+      - LOG_LEVEL=DEBUG
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Frontend Web
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL in .env}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?Set SUPABASE_ANON_KEY in .env}
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    container_name: vsafe-web
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+
+networks:
+  default:
+    name: vsafe-network
