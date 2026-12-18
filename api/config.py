@@ -1,10 +1,34 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
+
+
+def _vercel_origin() -> Optional[str]:
+    if os.getenv("VERCEL") != "1":
+        return None
+
+    if os.getenv("VERCEL_ENV") == "production":
+        hostname = os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or os.getenv("VERCEL_URL")
+    else:
+        hostname = os.getenv("VERCEL_URL") or os.getenv("VERCEL_PROJECT_PRODUCTION_URL")
+    if not hostname:
+        return None
+
+    hostname = hostname.removeprefix("https://").removeprefix("http://").rstrip("/")
+    return f"https://{hostname}"
+
+
+def _default_app_env() -> str:
+    return "production" if os.getenv("VERCEL") == "1" else "development"
+
+
+def _default_frontend_url() -> str:
+    return _vercel_origin() or "http://localhost:3000"
 
 
 class Settings(BaseSettings):
@@ -16,10 +40,10 @@ class Settings(BaseSettings):
     )
 
     # Application
-    app_env: str = Field(default="development", alias="APP_ENV")
+    app_env: str = Field(default_factory=_default_app_env, alias="APP_ENV")
     app_host: str = Field(default="0.0.0.0", alias="APP_HOST")
     app_port: int = Field(default=8000, alias="APP_PORT")
-    frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
+    frontend_url: str = Field(default_factory=_default_frontend_url, alias="FRONTEND_URL")
 
     # Database (Supabase PostgreSQL)
     database_url: str = Field(alias="DATABASE_URL")
@@ -44,10 +68,7 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=60, alias="ACCESS_TOKEN_EXPIRE_MINUTES")
 
     # CORS
-    allowed_origins: str = Field(
-        default="http://localhost:3000",
-        alias="ALLOWED_ORIGINS",
-    )
+    allowed_origins: str = Field(default_factory=_default_frontend_url, alias="ALLOWED_ORIGINS")
 
     # File Upload
     max_audio_size_mb: int = Field(default=50, alias="MAX_AUDIO_SIZE_MB", ge=1, le=500)
@@ -65,11 +86,11 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.app_env.lower() == "production"
+        return self.app_env.lower() == "production" or os.getenv("VERCEL") == "1"
 
     @property
     def is_test(self) -> bool:
-        return self.app_env.lower() == "test"
+        return self.app_env.lower() == "test" and os.getenv("VERCEL") != "1"
 
     @property
     def cors_origins(self) -> List[str]:

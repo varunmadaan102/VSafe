@@ -15,7 +15,7 @@ engine = create_engine(
     settings.database_url,
     poolclass=NullPool if settings.is_production else None,
     pool_pre_ping=True,
-    echo=settings.app_env.lower() == "development",
+    echo=settings.app_env.lower() == "development" and not settings.is_production,
 )
 
 SessionLocal = sessionmaker(

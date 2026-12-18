@@ -152,6 +152,76 @@ def test_production_settings_reject_insecure_cors_origins():
 
 
 @pytest.mark.unit
+def test_vercel_defaults_to_production_and_uses_deployment_origin(monkeypatch):
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+    monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "vsafe-mauve.vercel.app")
+    monkeypatch.setenv("VERCEL_URL", "vsafe-deployment.vercel.app")
+
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="postgresql://test",
+        SUPABASE_URL="https://test.supabase.co",
+        SUPABASE_ANON_KEY="test",
+        SUPABASE_SERVICE_ROLE_KEY="test",
+        SECRET_KEY="test",
+    )
+
+    assert settings.is_production
+    assert settings.frontend_url == "https://vsafe-mauve.vercel.app"
+    assert settings.cors_origins == ["https://vsafe-mauve.vercel.app"]
+
+
+@pytest.mark.unit
+def test_vercel_never_uses_development_schema_creation_mode(monkeypatch):
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+    monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "vsafe-mauve.vercel.app")
+
+    settings = Settings(
+        _env_file=None,
+        APP_ENV="development",
+        DATABASE_URL="postgresql://test",
+        SUPABASE_URL="https://test.supabase.co",
+        SUPABASE_ANON_KEY="test",
+        SUPABASE_SERVICE_ROLE_KEY="test",
+        SECRET_KEY="test",
+    )
+
+    assert settings.is_production
+    assert not settings.is_test
+
+
+@pytest.mark.unit
+def test_non_vercel_settings_keep_local_development_defaults(monkeypatch):
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+    monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    monkeypatch.delenv("VERCEL_URL", raising=False)
+    monkeypatch.delenv("VERCEL_PROJECT_PRODUCTION_URL", raising=False)
+
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="postgresql://test",
+        SUPABASE_URL="https://test.supabase.co",
+        SUPABASE_ANON_KEY="test",
+        SUPABASE_SERVICE_ROLE_KEY="test",
+        SECRET_KEY="test",
+    )
+
+    assert settings.app_env == "development"
+    assert settings.frontend_url == "http://localhost:3000"
+    assert settings.cors_origins == ["http://localhost:3000"]
+
+
+@pytest.mark.unit
 def test_api_routes_are_mounted_under_api_prefix():
     paths = {route.path for route in app.routes}
 

@@ -81,6 +81,8 @@ Vercel Services do not support Edge Functions. This app does not require Next.js
 ### 2.2 Configure environment variables
 Set the variables in **Project Settings → Environment Variables**. Do not put secret values in `vercel.json`, source files, or `NEXT_PUBLIC_*` variables.
 
+With Vercel system environment variables enabled, the API enforces production behavior even if `APP_ENV` is accidentally set to `development` or `test`; it also defaults `APP_ENV` to `production` and derives the frontend/CORS origin from Vercel's deployment URL variables when those settings are omitted. This prevents development-time schema creation against Supabase. Explicitly set the values below for each environment, especially if using a custom domain or Preview deployments.
+
 Backend variables (Production):
 
 | Variable | Value |
