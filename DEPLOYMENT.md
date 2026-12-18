@@ -87,7 +87,7 @@ Backend variables (Production):
 
 | Variable | Value |
 |----------|-------|
-| `DATABASE_URL` | Your Supabase PostgreSQL connection string |
+| `DATABASE_URL` | Supabase shared pooler connection string in **Session mode** (IPv4-compatible), copied from Supabase **Connect → Session pooler** |
 | `SUPABASE_URL` | `https://your-project.supabase.co` |
 | `SUPABASE_ANON_KEY` | Supabase anon key |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service-role key; backend only |
@@ -109,6 +109,8 @@ Frontend variables (Production and Preview as appropriate):
 | `NEXT_PUBLIC_API_URL` | Leave unset for the shared Vercel Services origin; local development may use `http://localhost:8000`. Never set a loopback URL in Vercel because it points to the visitor's device. |
 
 Set `FRONTEND_URL` and `ALLOWED_ORIGINS` to the exact HTTPS origin used by each environment; do not use `*`. Configure Supabase Auth's site URL and redirect allowlist for the deployed domain. Avoid enabling Preview deployments until their environment variables and Supabase redirect URLs are configured.
+
+For Vercel, do not use Supabase's direct database hostname (`db.<project-ref>.supabase.co`) unless IPv4 access is enabled for the project. Direct connections may resolve to IPv6, which is not available from every Vercel runtime. Use the shared pooler's Session mode connection string instead; copy the host, username, port, and database name from Supabase rather than guessing the pooler region.
 
 ### 2.3 Deploy
 Deploy to Preview first, inspect build and function logs, then promote a verified deployment to Production. Database migrations must be applied explicitly; the API does not create production tables at startup.
