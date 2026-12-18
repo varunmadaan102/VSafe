@@ -1,4 +1,5 @@
 from functools import lru_cache
+import json
 import os
 from pathlib import Path
 from typing import List, Optional
@@ -94,9 +95,23 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> List[str]:
+        configured_origins = self.allowed_origins.strip()
+        if configured_origins.startswith("["):
+            try:
+                parsed_origins = json.loads(configured_origins)
+            except json.JSONDecodeError as exc:
+                raise ValueError("ALLOWED_ORIGINS must be comma-separated or a JSON string array") from exc
+            if not isinstance(parsed_origins, list) or not all(
+                isinstance(origin, str) for origin in parsed_origins
+            ):
+                raise ValueError("ALLOWED_ORIGINS JSON value must be an array of strings")
+            configured_values = parsed_origins
+        else:
+            configured_values = configured_origins.split(",")
+
         return [
             origin.strip().rstrip("/")
-            for origin in self.allowed_origins.split(",")
+            for origin in configured_values
             if origin.strip()
         ]
 

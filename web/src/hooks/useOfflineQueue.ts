@@ -89,8 +89,8 @@ export function useOfflineQueue() {
         });
         break;
       case "audio_evidence":
-        // Audio blobs are handled separately via pendingAudio store
-        break;
+      case "gps_update":
+        throw new Error(`Offline synchronization is not implemented for ${item.type}`);
     }
   };
 

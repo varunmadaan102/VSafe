@@ -135,6 +135,22 @@ def test_allowed_origins_accepts_comma_separated_values():
 
 
 @pytest.mark.unit
+def test_allowed_origins_accepts_json_string_arrays():
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="postgresql://test",
+        SUPABASE_URL="https://test.supabase.co",
+        SUPABASE_ANON_KEY="test",
+        SUPABASE_SERVICE_ROLE_KEY="test",
+        SUPABASE_JWT_SECRET="test",
+        SECRET_KEY="test",
+        ALLOWED_ORIGINS='["https://app.example", "https://admin.example"]',
+    )
+
+    assert settings.cors_origins == ["https://app.example", "https://admin.example"]
+
+
+@pytest.mark.unit
 def test_production_settings_reject_insecure_cors_origins():
     with pytest.raises(ValidationError, match="ALLOWED_ORIGINS"):
         Settings(

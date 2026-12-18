@@ -30,7 +30,7 @@ Apply the Alembic migrations from the repository root against a dedicated stagin
 
 Apply the relevant SQL migration under `supabase/migrations/` in the Supabase SQL Editor as well. Verify the resulting schema, RLS, and storage policies in staging before applying changes to production. Do not run integration tests against production.
 
-If existing user creation fails with `invalid input value for enum userrole: "user"`, run `supabase/migrations/20261219_normalize_userrole_enum.sql` in the Supabase SQL Editor. It normalizes legacy uppercase enum labels without dropping users or changing their roles.
+If user creation fails with `invalid input value for enum userrole: "user"`, run `supabase/migrations/20261219_normalize_userrole_enum.sql` in the Supabase SQL Editor. It normalizes case-only label drift across the API's PostgreSQL enums, preserves existing semantic values, and sets the user-role default to `user`.
 
 For an existing project created with the earlier schema, apply
 `supabase/migrations/20261218_secure_sos_events.sql` before deploying the client
