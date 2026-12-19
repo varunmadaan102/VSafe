@@ -162,6 +162,11 @@ test("shares the Supabase session with workspace controls", async ({ page }) => 
   const mapTile = page.locator(".leaflet-container img.leaflet-tile").first();
   await expect(mapTile).toBeAttached();
   await expect.poll(() => mapTile.evaluate((tile) => getComputedStyle(tile).position)).toBe("absolute");
+  await page.locator(".leaflet-container").click({ position: { x: 180, y: 200 } });
+  const reportDialog = page.getByRole("heading", { name: "Report Streetlight" });
+  await expect(reportDialog).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(reportDialog).toHaveCount(0);
 
   await signOutButton.click();
   await expect(page.getByRole("button", { name: "Sign In" })).toBeVisible();

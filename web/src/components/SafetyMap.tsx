@@ -223,7 +223,7 @@ const LeafletMap = () => {
     <div className="h-full flex flex-col">
       {/* Map Container */}
       <div className="relative flex-1">
-        <div ref={mapRef} className="w-full h-full" />
+        <div ref={mapRef} className="isolate h-full w-full" />
         
         {/* Map Controls */}
         <div className="absolute top-4 left-4 z-10 flex flex-col gap-2">
