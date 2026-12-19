@@ -85,6 +85,29 @@ BEGIN
             END IF;
         END LOOP;
 
+        IF enum_name = 'auditaction' THEN
+            FOREACH target_label IN ARRAY ARRAY[
+                'incident_resolved',
+                'journey_checkin_started',
+                'journey_checkin_completed',
+                'journey_checkin_cancelled'
+            ] LOOP
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_enum AS e
+                    WHERE e.enumtypid = enum_oid
+                      AND e.enumlabel::text = target_label
+                ) THEN
+                    EXECUTE format(
+                        'ALTER TYPE %I.%I ADD VALUE %L',
+                        enum_schema,
+                        enum_name,
+                        target_label
+                    );
+                END IF;
+            END LOOP;
+        END IF;
+
         IF enum_name = 'userrole' THEN
             IF NOT EXISTS (
                 SELECT 1 FROM pg_enum

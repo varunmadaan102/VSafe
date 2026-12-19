@@ -53,7 +53,7 @@ export function StatusBar({ user, onSignOut }: { user: VSafeUser; onSignOut: () 
 
   return (
     <>
-      <div className="fixed top-0 left-0 right-0 z-40 border-b border-slate-800 bg-obsidian-DEFAULT/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-40 border-b border-slate-800 bg-obsidian-DEFAULT/95 backdrop-blur-sm">
         <div className="mx-auto max-w-7xl px-4">
           <div className="flex h-14 items-center justify-between">
             {/* Left: Brand & User */}
@@ -138,7 +138,7 @@ export function StatusBar({ user, onSignOut }: { user: VSafeUser; onSignOut: () 
             </div>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Hardware Drawer */}
       <HardwareDrawer isOpen={hardwareDrawerOpen} onClose={() => setHardwareDrawerOpen(false)} />

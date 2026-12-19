@@ -140,6 +140,16 @@ test("shares the Supabase session with workspace controls", async ({ page }) => 
 
   const signOutButton = page.getByRole("button", { name: "Sign Out", exact: true });
   await expect(signOutButton).toBeVisible();
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const headerBox = await page.locator("header").boundingBox();
+    const workspaceTabBox = await page.getByRole("tab", { name: "Companion & SOS" }).boundingBox();
+    expect(headerBox).not.toBeNull();
+    expect(workspaceTabBox).not.toBeNull();
+    if (!headerBox || !workspaceTabBox) throw new Error("Dashboard navigation should be measurable");
+    expect(workspaceTabBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+  }
+
   await signOutButton.click();
   await expect(page.getByRole("button", { name: "Sign In" })).toBeVisible();
 });
