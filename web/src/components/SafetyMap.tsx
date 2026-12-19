@@ -46,10 +46,15 @@ const LeafletMap = () => {
   const userMarkerRef = useRef<any>(null);
   const userAccuracyRef = useRef<any>(null);
   const loadReportsRef = useRef<() => Promise<void>>(async () => {});
+  const loadNearbyHazardsRef = useRef<(location: { lat: number; lng: number }, force?: boolean) => Promise<void>>(async () => {});
+  const updateCurrentLocationRef = useRef<(position: GeolocationPosition, center?: boolean) => Promise<void>>(async () => {});
   const unsafeReportsRef = useRef<SafetyReport[]>([]);
   const lastHazardFetchRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastHazardFetchAttemptRef = useRef(0);
   const hazardFetchInProgressRef = useRef(false);
+  const pendingHazardLocationRef = useRef<{ lat: number; lng: number } | null>(null);
+  const pendingHazardRefreshRef = useRef(false);
+  const needsInitialHazardRefreshRef = useRef(false);
   const locationWatchRef = useRef<number | null>(null);
   const currentLocationRef = useRef<{ lat: number; lng: number; accuracy: number } | null>(null);
   const insideUnsafeAreasRef = useRef<Set<string>>(new Set());
@@ -143,11 +148,19 @@ const LeafletMap = () => {
     alertOnUnsafeEntry(entered);
   }, [alertOnUnsafeEntry]);
 
-  const loadNearbyHazards = useCallback(async (location: { lat: number; lng: number }) => {
+  const loadNearbyHazards = useCallback(async (location: { lat: number; lng: number }, force = false) => {
     const lastFetch = lastHazardFetchRef.current;
-    if (hazardFetchInProgressRef.current ||
+    if (hazardFetchInProgressRef.current) {
+      if (force) {
+        pendingHazardLocationRef.current = location;
+        pendingHazardRefreshRef.current = true;
+      }
+      return;
+    }
+    if (!force && (
       Date.now() - lastHazardFetchAttemptRef.current < 30000 ||
-      (lastFetch && distanceMeters(location, lastFetch) < HAZARD_FETCH_RADIUS_METERS / 2)) return;
+      (lastFetch && distanceMeters(location, lastFetch) < HAZARD_FETCH_RADIUS_METERS / 2)
+    )) return;
 
     hazardFetchInProgressRef.current = true;
     lastHazardFetchAttemptRef.current = Date.now();
@@ -189,8 +202,15 @@ const LeafletMap = () => {
       });
     } finally {
       hazardFetchInProgressRef.current = false;
+      if (pendingHazardRefreshRef.current && pendingHazardLocationRef.current) {
+        const pendingLocation = pendingHazardLocationRef.current;
+        pendingHazardLocationRef.current = null;
+        pendingHazardRefreshRef.current = false;
+        void loadNearbyHazardsRef.current(pendingLocation, true);
+      }
     }
   }, [checkUnsafeAreaEntry, toast, updateUnsafeAreas]);
+  loadNearbyHazardsRef.current = loadNearbyHazards;
 
   const updateCurrentLocation = useCallback(async (position: GeolocationPosition, center = false) => {
     const location = {
@@ -202,7 +222,9 @@ const LeafletMap = () => {
     setCurrentLocation(location);
     setLocationError(null);
     checkUnsafeAreaEntry(location);
-    void loadNearbyHazards(location);
+    const forceHazardRefresh = needsInitialHazardRefreshRef.current;
+    needsInitialHazardRefreshRef.current = false;
+    void loadNearbyHazards(location, forceHazardRefresh);
 
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -235,6 +257,7 @@ const LeafletMap = () => {
     }
     if (center) map.setView([location.lat, location.lng], 16);
   }, [checkUnsafeAreaEntry, loadNearbyHazards]);
+  updateCurrentLocationRef.current = updateCurrentLocation;
 
   // Initialize map
   useEffect(() => {
@@ -274,7 +297,7 @@ const LeafletMap = () => {
       const loadMapHazards = () => {
         if (locationWatchRef.current !== null) return;
         const center = map.getCenter();
-        void loadNearbyHazards({ lat: center.lat, lng: center.lng });
+        void loadNearbyHazardsRef.current({ lat: center.lat, lng: center.lng });
       };
       map.on("moveend", loadMapHazards);
       loadMapHazards();
@@ -300,7 +323,7 @@ const LeafletMap = () => {
         mapInstanceRef.current = null;
       }
     };
-  }, [loadNearbyHazards, updateUnsafeAreas]);
+  }, [updateUnsafeAreas]);
 
   const loadReports = async () => {
     setIsLoading(true);
@@ -449,25 +472,25 @@ const LeafletMap = () => {
   };
 
   const handleLocate = () => {
-    if (currentLocationRef.current) {
-      mapInstanceRef.current?.setView(
-        [currentLocationRef.current.lat, currentLocationRef.current.lng],
-        16,
-      );
-      return;
-    }
     if (!navigator.geolocation) {
       setLocationError("Location is unavailable in this browser.");
       return;
     }
-    navigator.geolocation.getCurrentPosition(
-      (position) => void updateCurrentLocation(position, true),
-      (error) => {
-        setLocationError(error.message);
-        toast({ title: "Could not locate you", description: error.message, variant: "error" });
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 },
-    );
+    needsInitialHazardRefreshRef.current = true;
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (position) => void updateCurrentLocationRef.current(position, true),
+        (error) => {
+          setLocationError(error.message);
+          toast({ title: "Could not locate you", description: error.message, variant: "error" });
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Allow location access and try again.";
+      setLocationError(message);
+      toast({ title: "Could not locate you", description: message, variant: "error" });
+    }
   };
 
   const handleEnableLocationAlerts = async () => {
@@ -485,13 +508,20 @@ const LeafletMap = () => {
     }
     lastHazardFetchRef.current = null;
     lastHazardFetchAttemptRef.current = 0;
-    locationWatchRef.current = navigator.geolocation.watchPosition(
-      (position) => void updateCurrentLocation(position),
-      (error) => setLocationError(error.message),
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
-    );
-    setIsWatchingLocation(true);
-    setLocationError(null);
+    needsInitialHazardRefreshRef.current = true;
+    try {
+      locationWatchRef.current = navigator.geolocation.watchPosition(
+        (position) => void updateCurrentLocationRef.current(position, currentLocationRef.current === null),
+        (error) => setLocationError(error.message),
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
+      );
+      setIsWatchingLocation(true);
+      setLocationError(null);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Allow location access and try again.";
+      setLocationError(message);
+      toast({ title: "Could not start location alerts", description: message, variant: "error" });
+    }
   };
 
   const handleDisableLocationAlerts = () => {
@@ -546,7 +576,8 @@ const LeafletMap = () => {
               </div>
             ) : (
               <p className="text-sm text-sky-200">
-                Location alerts are active. Keep this map open; background browser tracking may pause. Band vibration works when connected.
+                Location alerts are active{currentLocation ? ` · ±${Math.round(currentLocation.accuracy)} m accuracy` : ""}.
+                Keep this map open; background tracking may pause. Band vibration works when connected.
               </p>
             )}
           </div>
