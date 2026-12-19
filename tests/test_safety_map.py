@@ -25,11 +25,24 @@ class TestSafetyMap:
 
     @pytest.mark.auth
     def test_list_safety_reports(self, authenticated_client: TestClient):
-        """Test listing safety reports."""
+        """Test listing and serializing non-empty safety report pages."""
+        create_response = authenticated_client.post(
+            "/api/safety-map/reports",
+            json={
+                "latitude": 12.9716,
+                "longitude": 77.5946,
+                "condition": "broken",
+                "description": "Streetlight is broken",
+            },
+        )
+        assert create_response.status_code == 201
+
         response = authenticated_client.get("/api/safety-map/reports")
         assert response.status_code == 200
         data = response.json()
         assert "items" in data
+        assert len(data["items"]) == 1
+        assert data["items"][0]["condition"] == "broken"
         assert "total" in data
         assert "page" in data
         assert "page_size" in data

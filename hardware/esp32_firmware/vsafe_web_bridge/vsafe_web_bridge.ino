@@ -17,7 +17,23 @@
  */
 
 #include <Arduino.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
 #include <driver/i2s.h>
+#include <esp_heap_caps.h>
+#include <esp_system.h>
+#include <cstring>
+
+#define DEVICE_NAME "VSafe-S3"
+#define BLE_SERVICE_UUID "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+#define BLE_TX_CHAR_UUID "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
+#define BLE_RX_CHAR_UUID "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
+#define RECORD_TIME_SEC 30
+#define AUDIO_CHUNK_BYTES 180
+#define AUDIO_PACKET_HEADER 12
+#define AUDIO_PACKET_MAGIC 0xA5
 
 // ============================================================================
 // PIN DEFINITIONS (IMMUTABLE)
@@ -80,6 +96,84 @@ constexpr uint32_t DC_CALIBRATION_SAMPLES = 2000;
 // SERIAL COMMAND BUFFER
 // ============================================================================
 String serialCmdBuffer = "";
+
+BLECharacteristic* bleTxCharacteristic = nullptr;
+BLECharacteristic* bleRxCharacteristic = nullptr;
+bool bleConnected = false;
+bool isRecording = false;
+bool audioReady = false;
+bool audioTransferActive = false;
+uint8_t* audioPcmBuffer = nullptr;
+size_t audioPcmCapacity = 0;
+size_t audioPcmBytes = 0;
+uint32_t audioTransferId = 0;
+int32_t audioReadBuffer[128];
+
+void processDeviceCommand(String command);
+void startAudioRecording();
+void stopAudioRecording();
+void sendAudioReady();
+void sendNextAudioChunk(uint32_t sequence);
+void updateAudioRecording();
+
+void sendSerial(const String& line) {
+  Serial.println(line);
+  if (!bleConnected || !bleTxCharacteristic) return;
+
+  const String framedLine = line + "\n";
+  for (size_t offset = 0; offset < framedLine.length(); offset += 20) {
+    const String part = framedLine.substring(offset, offset + 20);
+    bleTxCharacteristic->setValue(part.c_str());
+    bleTxCharacteristic->notify();
+  }
+}
+
+class BleRxCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* characteristic) override {
+    processDeviceCommand(String(characteristic->getValue().c_str()));
+  }
+};
+
+class BleServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer*) override {
+    bleConnected = true;
+  }
+
+  void onDisconnect(BLEServer*) override {
+    bleConnected = false;
+    audioTransferActive = false;
+    BLEDevice::startAdvertising();
+  }
+};
+
+void initBLE() {
+  BLEDevice::init(DEVICE_NAME);
+  BLEDevice::setMTU(247);
+
+  BLEServer* server = BLEDevice::createServer();
+  server->setCallbacks(new BleServerCallbacks());
+  BLEService* service = server->createService(BLE_SERVICE_UUID);
+
+  bleTxCharacteristic = service->createCharacteristic(
+    BLE_TX_CHAR_UUID,
+    BLECharacteristic::PROPERTY_NOTIFY
+  );
+  bleTxCharacteristic->addDescriptor(new BLE2902());
+
+  bleRxCharacteristic = service->createCharacteristic(
+    BLE_RX_CHAR_UUID,
+    BLECharacteristic::PROPERTY_WRITE
+  );
+  bleRxCharacteristic->setCallbacks(new BleRxCallbacks());
+
+  service->start();
+  BLEAdvertising* advertising = BLEDevice::getAdvertising();
+  advertising->addServiceUUID(BLE_SERVICE_UUID);
+  advertising->setScanResponse(true);
+  advertising->setMinPreferred(0x06);
+  advertising->setMinPreferred(0x12);
+  BLEDevice::startAdvertising();
+}
 
 // ============================================================================
 // I2S CONFIGURATION
@@ -279,25 +373,127 @@ int32_t readMicPeak() {
   return peak;
 }
 
+void startAudioRecording() {
+  if (isRecording) return;
+  if (audioReady) {
+    sendSerial("AUDIO_ERROR:Previous recording not uploaded");
+    return;
+  }
+  if (!psramFound()) {
+    sendSerial("AUDIO_ERROR:PSRAM required");
+    return;
+  }
+
+  audioPcmCapacity = I2S_SAMPLE_RATE * RECORD_TIME_SEC * 2UL;
+  audioPcmBuffer = static_cast<uint8_t*>(
+    heap_caps_malloc(audioPcmCapacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+  );
+  if (!audioPcmBuffer) {
+    audioPcmCapacity = 0;
+    sendSerial("AUDIO_ERROR:PSRAM allocation failed");
+    return;
+  }
+
+  audioPcmBytes = 0;
+  audioTransferId = esp_random();
+  if (audioTransferId == 0) audioTransferId = 1;
+  isRecording = true;
+  sendSerial("AUDIO_RECORDING=" + String(audioTransferId));
+}
+
+void stopAudioRecording() {
+  if (!isRecording) return;
+
+  isRecording = false;
+  audioTransferActive = false;
+  audioReady = audioPcmBytes > 0;
+  if (audioReady) {
+    sendAudioReady();
+    return;
+  }
+
+  heap_caps_free(audioPcmBuffer);
+  audioPcmBuffer = nullptr;
+  audioPcmCapacity = 0;
+  audioTransferId = 0;
+  sendSerial("AUDIO_ERROR:Recording contained no samples");
+}
+
+void updateAudioRecording() {
+  if (!isRecording || !audioPcmBuffer) return;
+
+  size_t bytesRead = 0;
+  const esp_err_t error = i2s_read(
+    I2S_PORT,
+    audioReadBuffer,
+    sizeof(audioReadBuffer),
+    &bytesRead,
+    pdMS_TO_TICKS(20)
+  );
+  if (error != ESP_OK || bytesRead == 0) return;
+
+  const size_t sampleCount = bytesRead / sizeof(int32_t);
+  for (size_t index = 0; index < sampleCount; index += 1) {
+    const int16_t sample = static_cast<int16_t>(audioReadBuffer[index] >> 16);
+    if (audioPcmBytes + sizeof(sample) > audioPcmCapacity) break;
+    memcpy(audioPcmBuffer + audioPcmBytes, &sample, sizeof(sample));
+    audioPcmBytes += sizeof(sample);
+  }
+
+  if (audioPcmBytes >= audioPcmCapacity) stopAudioRecording();
+}
+
+void sendAudioReady() {
+  const uint32_t durationMs = audioPcmBytes * 1000UL / (I2S_SAMPLE_RATE * 2UL);
+  sendSerial("AUDIO_READY=" + String(audioTransferId) + "," +
+             String(audioPcmBytes) + "," + String(durationMs));
+}
+
+void sendNextAudioChunk(uint32_t sequence) {
+  if (!audioTransferActive || !audioReady || !audioPcmBuffer ||
+      !bleConnected || !bleTxCharacteristic) return;
+
+  const size_t offset = static_cast<size_t>(sequence) * AUDIO_CHUNK_BYTES;
+  if (offset >= audioPcmBytes) return;
+  const size_t payloadBytes = min(
+    static_cast<size_t>(AUDIO_CHUNK_BYTES),
+    audioPcmBytes - offset
+  );
+  uint8_t packet[AUDIO_PACKET_HEADER + AUDIO_CHUNK_BYTES];
+  packet[0] = AUDIO_PACKET_MAGIC;
+  packet[1] = 1;
+  packet[2] = audioTransferId & 0xFF;
+  packet[3] = (audioTransferId >> 8) & 0xFF;
+  packet[4] = (audioTransferId >> 16) & 0xFF;
+  packet[5] = (audioTransferId >> 24) & 0xFF;
+  packet[6] = sequence & 0xFF;
+  packet[7] = (sequence >> 8) & 0xFF;
+  packet[8] = (sequence >> 16) & 0xFF;
+  packet[9] = (sequence >> 24) & 0xFF;
+  packet[10] = payloadBytes & 0xFF;
+  packet[11] = (payloadBytes >> 8) & 0xFF;
+  memcpy(packet + AUDIO_PACKET_HEADER, audioPcmBuffer + offset, payloadBytes);
+  bleTxCharacteristic->setValue(packet, AUDIO_PACKET_HEADER + payloadBytes);
+  bleTxCharacteristic->notify();
+}
+
 // ============================================================================
 // EVENT JSON SERIALIZATION
 // ============================================================================
 void sendEvent(const char* type, int32_t mic_peak = -1) {
   uint32_t uptime = millis();
-  float lat = 0.0f, lng = 0.0f; // GPS not implemented in Phase 1
-
-  Serial.print("EVENT:{");
-  Serial.print("\"type\":\"");
-  Serial.print(type);
-  Serial.print("\",\"state\":\"");
-  Serial.print(currentState == State::READY ? "READY" : "SOS_ACTIVE");
-  Serial.print("\",\"mode\":\"");
-  Serial.print(currentMode == Mode::ALARM ? "ALARM" : "SILENT");
-  Serial.print("\",\"mic_peak\":");
-  Serial.print(mic_peak >= 0 ? mic_peak : micPeak);
-  Serial.print(",\"uptime_ms\":");
-  Serial.print(uptime);
-  Serial.println("}");
+  String line = "EVENT:{\"type\":\"";
+  line += type;
+  line += "\",\"state\":\"";
+  line += currentState == State::READY ? "READY" : "SOS_ACTIVE";
+  line += "\",\"mode\":\"";
+  line += currentMode == Mode::ALARM ? "ALARM" : "SILENT";
+  line += "\",\"mic_peak\":";
+  line += String(mic_peak >= 0 ? mic_peak : micPeak);
+  line += ",\"uptime_ms\":";
+  line += String(uptime);
+  line += "}";
+  sendSerial(line);
 }
 
 void sendHeartbeat() {
@@ -312,12 +508,14 @@ void enterSOSActive() {
   cancelArmed = false;
   sendEvent("SOS_TRIGGERED");
   playSOSTriggerFeedback();
+  startAudioRecording();
 }
 
 void exitSOSActive() {
   currentState = State::READY;
   cancelArmed = false;
   sendEvent("SOS_DISARMED");
+  stopAudioRecording();
   playDisarmConfirmation();
 }
 
@@ -397,19 +595,71 @@ void handleModeSwitch(uint32_t now) {
 // ============================================================================
 // SERIAL COMMAND PARSING (from Web App)
 // ============================================================================
-void processSerialCommand(char cmd) {
-  switch (cmd) {
-    case 't': runSelfTest(); break;
-    case 'm': toggleMicVUMeter(); break;
-    case 's': // Remote trigger SOS
-      if (currentState == State::READY) enterSOSActive();
-      break;
-    case 'c': // Remote disarm SOS
-      if (currentState == State::SOS_ACTIVE) exitSOSActive();
-      break;
-    case 'p': // Print status JSON
-      sendEvent("STATUS");
-      break;
+void processDeviceCommand(String command) {
+  command.trim();
+  command.toUpperCase();
+
+  if (command == "GET_VERSION") {
+    sendSerial("VSAFE_FIRMWARE_VERSION=1.0.0");
+  } else if (command == "GET_STATE" || command == "P") {
+    sendEvent("STATUS");
+  } else if (command == "GET_MODE") {
+    sendEvent("MODE_CHANGED");
+  } else if (command.startsWith("MODE=")) {
+    const String requestedMode = command.substring(5);
+    if (requestedMode == "SILENT") currentMode = Mode::SILENT;
+    else if (requestedMode == "ALARM") currentMode = Mode::ALARM;
+    sendEvent("MODE_CHANGED");
+  } else if (command == "SOS_TRIGGER" || command == "S") {
+    if (currentState == State::READY) enterSOSActive();
+  } else if (command == "SOS_CANCEL" || command == "C") {
+    if (currentState == State::SOS_ACTIVE) exitSOSActive();
+  } else if (command == "RUN_SELF_TEST" || command == "T") {
+    runSelfTest();
+  } else if (command == "TOGGLE_MIC" || command == "M") {
+    toggleMicVUMeter();
+  } else if (command == "AUDIO_STATUS") {
+    if (audioReady) sendAudioReady();
+    else if (isRecording) sendSerial("AUDIO_RECORDING=" + String(audioTransferId));
+    else sendSerial("AUDIO_EMPTY");
+  } else if (command == "START_RECORDING") {
+    startAudioRecording();
+  } else if (command == "STOP_RECORDING") {
+    stopAudioRecording();
+  } else if (command.startsWith("AUDIO_GET:")) {
+    const uint32_t requestedId = strtoul(command.substring(10).c_str(), nullptr, 10);
+    if (audioReady && requestedId == audioTransferId && bleConnected) {
+      audioTransferActive = true;
+      sendNextAudioChunk(0);
+    } else {
+      sendSerial("AUDIO_ERROR:Unavailable");
+    }
+  } else if (command.startsWith("AUDIO_NEXT:")) {
+    const String args = command.substring(11);
+    const int separator = args.indexOf(':');
+    if (separator > 0) {
+      const uint32_t requestedId = strtoul(args.substring(0, separator).c_str(), nullptr, 10);
+      const uint32_t sequence = strtoul(args.substring(separator + 1).c_str(), nullptr, 10);
+      if (audioTransferActive && requestedId == audioTransferId) sendNextAudioChunk(sequence);
+    }
+  } else if (command.startsWith("AUDIO_ACK:")) {
+    const uint32_t acknowledgedId = strtoul(command.substring(10).c_str(), nullptr, 10);
+    if (audioReady && acknowledgedId == audioTransferId) {
+      heap_caps_free(audioPcmBuffer);
+      audioPcmBuffer = nullptr;
+      audioPcmCapacity = 0;
+      audioPcmBytes = 0;
+      audioReady = false;
+      audioTransferActive = false;
+      audioTransferId = 0;
+      sendSerial("AUDIO_CLEARED");
+    }
+  } else if (command == "GET_GPS") {
+    sendSerial("GPS_INVALID");
+  } else if (command == "GET_BATTERY") {
+    sendSerial("BATTERY_GAUGE_UNAVAILABLE");
+  } else if (command == "RESET") {
+    ESP.restart();
   }
 }
 
@@ -418,8 +668,7 @@ void handleSerialInput() {
     char c = Serial.read();
     if (c == '\n' || c == '\r') {
       if (serialCmdBuffer.length() > 0) {
-        // Only process first char for single-char commands
-        processSerialCommand(serialCmdBuffer[0]);
+        processDeviceCommand(serialCmdBuffer);
         serialCmdBuffer = "";
       }
     } else {
@@ -494,11 +743,13 @@ void setup() {
 
   initPins();
   initI2S();
+  initBLE();
 
   playStartupChirp();
   currentMode = (digitalRead(PIN_MODE_SWITCH) == LOW) ? Mode::SILENT : Mode::ALARM;
 
-  Serial.println("VSafe ESP32-S3 Ready");
+  sendSerial("VSAFE_FIRMWARE_VERSION=1.0.0");
+  sendSerial("VSafe ESP32-S3 Ready");
   sendEvent("BOOT");
 }
 
@@ -512,8 +763,9 @@ void loop() {
   handleButton(now);
   handleModeSwitch(now);
 
-  // Microphone peak sampling
-  if (now - lastMicSample > 20) {
+  if (isRecording) {
+    updateAudioRecording();
+  } else if (now - lastMicSample > 20) {
     lastMicSample = now;
     readMicPeak();
   }

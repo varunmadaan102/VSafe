@@ -114,13 +114,35 @@ test("shares the Supabase session with workspace controls", async ({ page }) => 
   await page.route("**/api/**", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: "[]" })
   );
-  await page.route("**/api/safety-map/reports*", (route) =>
-    route.fulfill({
+  await page.route("**/api/safety-map/reports*", (route) => {
+    const condition = new URL(route.request().url()).searchParams.get("condition");
+    const items = condition === "working" ? [] : [{
+      id: "00000000-0000-0000-0000-000000000002",
+      reporter_id: userId,
+      latitude: 12.9716,
+      longitude: 77.5946,
+      condition: "broken",
+      provenance: "community_submitted",
+      description: "Streetlight is broken",
+      photo_storage_path: null,
+      verified_by: null,
+      verified_at: null,
+      resolved_at: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+    }];
+    return route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ items: [] }),
-    })
-  );
+      body: JSON.stringify({
+        items,
+        total: items.length,
+        page: 1,
+        page_size: 50,
+        total_pages: items.length ? 1 : 0,
+      }),
+    });
+  });
   await page.route("**/api/incidents/active", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: "null" })
   );
@@ -162,7 +184,14 @@ test("shares the Supabase session with workspace controls", async ({ page }) => 
   const mapTile = page.locator(".leaflet-container img.leaflet-tile").first();
   await expect(mapTile).toBeAttached();
   await expect.poll(() => mapTile.evaluate((tile) => getComputedStyle(tile).position)).toBe("absolute");
-  await page.locator(".leaflet-container").click({ position: { x: 180, y: 200 } });
+  await expect(page.locator(".leaflet-marker-icon")).toHaveCount(1);
+  const conditionFilter = page.getByRole("combobox", { name: "Filter by streetlight condition" });
+  await conditionFilter.selectOption("working");
+  await expect(page.locator(".leaflet-marker-icon")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Reports (0)" })).toBeVisible();
+  await conditionFilter.selectOption("");
+  await expect(page.locator(".leaflet-marker-icon")).toHaveCount(1);
+  await page.locator(".leaflet-container").click({ position: { x: 320, y: 200 } });
   const reportDialog = page.getByRole("heading", { name: "Report Streetlight" });
   await expect(reportDialog).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();

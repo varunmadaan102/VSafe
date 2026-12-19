@@ -6,9 +6,8 @@
  *   - UART0 (USB-CDC) for Web Serial communication @ 115200 baud
  *   - GPIO buttons: SOS (boot), Mode toggle (GPIO 9), Cancel (long press)
  *   - Buzzer (GPIO 4), Haptic motor (GPIO 5)
- *   - SD Card (SPI: CS=10, MOSI=11, MISO=13, SCK=12)
  *   - GNSS: u-blox MAX-M10S (UART1: RX=17, TX=18) or SIM7080G (LTE+GNSS)
- *   - BLE: Nordic UART Service for Android app
+ *   - BLE: Nordic UART Service for Web Bluetooth
  *   - Battery: LiPo with MAX17048 fuel gauge (I2C: SDA=8, SCL=9)
  * 
  * Protocol: Line-based text over USB-CDC (Web Serial)
@@ -18,15 +17,15 @@
 
 #include <Arduino.h>
 #include <Wire.h>
-#include <SPI.h>
-#include <SD.h>
-#include <BluetoothSerial.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
 #include <TinyGPSPlus.h>
 #include <driver/i2s.h>
+#include <esp_heap_caps.h>
+#include <esp_system.h>
+#include <cstring>
 
 // ============================================================================
 // CONFIGURATION
@@ -58,7 +57,7 @@
 #define BLE_TX_CHAR_UUID     "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"  // Notify
 #define BLE_RX_CHAR_UUID     "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"  // Write
 
-// Audio I2S (for WAV recording to SD)
+// Audio I2S (PCM is buffered in PSRAM and streamed to the browser over BLE)
 #define I2S_WS               41
 #define I2S_SD               42
 #define I2S_SCK              40
@@ -66,6 +65,9 @@
 #define SAMPLE_RATE          16000
 #define SAMPLE_BITS          16
 #define RECORD_TIME_SEC      30  // Max recording per file
+#define AUDIO_CHUNK_BYTES    180
+#define AUDIO_PACKET_HEADER  12
+#define AUDIO_PACKET_MAGIC   0xA5
 
 // State Machine
 enum class DeviceState {
@@ -94,6 +96,7 @@ uint32_t sosPressStartTime = 0;
 uint32_t lastGpsReport = 0;
 uint32_t lastBatteryReport = 0;
 uint32_t lastHeartbeat = 0;
+uint32_t lastMicTelemetry = 0;
 
 // GPS
 TinyGPSPlus gps;
@@ -102,20 +105,32 @@ float currentLat = 0.0, currentLon = 0.0, currentAcc = 0.0;
 bool gpsValid = false;
 
 // BLE
-BluetoothSerial SerialBT;
 BLEServer* bleServer = nullptr;
 BLECharacteristic* bleTxCharacteristic = nullptr;
+BLECharacteristic* bleRxCharacteristic = nullptr;
 bool bleConnected = false;
 
-// SD Card
-bool sdReady = false;
-File audioFile;
 bool isRecording = false;
+bool audioReady = false;
+bool audioTransferActive = false;
+bool micTelemetryEnabled = false;
+uint8_t* audioPcmBuffer = nullptr;
+size_t audioPcmCapacity = 0;
+size_t audioPcmBytes = 0;
+uint32_t audioTransferId = 0;
+int16_t audioReadBuffer[256];
 
-// Audio buffer
-#define AUDIO_BUFFER_SIZE 1024
-int16_t audioBuffer[AUDIO_BUFFER_SIZE];
-size_t audioBufferIdx = 0;
+void handleBleCommand(const String& command);
+void triggerSos();
+void cancelSos();
+void readBattery();
+void startAudioRecording();
+void stopAudioRecording();
+void sendAudioReady();
+void sendNextAudioChunk(uint32_t sequence);
+void runSelfTest();
+void toggleMicTelemetry();
+int32_t readMicPeak(uint32_t durationMs);
 
 // ============================================================================
 // PROTOCOL HELPERS
@@ -123,8 +138,12 @@ size_t audioBufferIdx = 0;
 void sendSerial(const String& line) {
   Serial.println(line);
   if (bleConnected && bleTxCharacteristic) {
-    bleTxCharacteristic->setValue(line.c_str());
-    bleTxCharacteristic->notify();
+    const String framedLine = line + "\n";
+    for (size_t offset = 0; offset < framedLine.length(); offset += 20) {
+      const String part = framedLine.substring(offset, offset + 20);
+      bleTxCharacteristic->setValue(part.c_str());
+      bleTxCharacteristic->notify();
+    }
   }
 }
 
@@ -187,16 +206,6 @@ void initGps() {
   gpsSerial.begin(GPS_BAUD, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
 }
 
-void initSD() {
-  if (!SD.begin(PIN_SD_CS)) {
-    sendSerial("ERROR: SD card init failed");
-    sdReady = false;
-    return;
-  }
-  sdReady = true;
-  sendSerial("SD_READY");
-}
-
 void initBattery() {
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
   // Quick check for MAX17048
@@ -236,37 +245,34 @@ void initAudio() {
   i2s_zero_dma_buffer(I2S_PORT);
 }
 
-void initBLE() {
-  BLEDevice::init(DEVICE_NAME);
-  bleServer = BLEDevice::createServer();
-  
-  BLEService* service = bleServer->createService(BLE_SERVICE_UUID);
-  
-  bleTxCharacteristic = service->createCharacteristic(
-    BLE_TX_CHAR_UUID,
-    BLECharacteristic::PROPERTY_NOTIFY
-  );
-  bleTxCharacteristic->addDescriptor(new BLE2902());
-  
-  BLECharacteristic* rxChar = service->createCharacteristic(
-    BLE_RX_CHAR_UUID,
-    BLECharacteristic::PROPERTY_WRITE
-  );
-  rxChar->setCallbacks(new BleRxCallbacks());
-  
-  service->start();
-  
-  BLEAdvertising* advertising = BLEDevice::getAdvertising();
-  advertising->addServiceUUID(BLE_SERVICE_UUID);
-  advertising->setScanResponse(true);
-  advertising->setMinPreferred(0x06);
-  advertising->setMinPreferred(0x12);
-  BLEDevice::startAdvertising();
-  
-  sendSerial("BLE_READY");
+int32_t readMicPeak(uint32_t durationMs) {
+  int16_t samples[256];
+  int32_t peak = 0;
+  const uint32_t startedAt = millis();
+  while (millis() - startedAt < durationMs) {
+    size_t bytesRead = 0;
+    if (i2s_read(I2S_PORT, samples, sizeof(samples), &bytesRead, pdMS_TO_TICKS(20)) != ESP_OK) {
+      continue;
+    }
+    const size_t sampleCount = bytesRead / sizeof(int16_t);
+    for (size_t index = 0; index < sampleCount; index += 1) {
+      const int32_t magnitude = abs(static_cast<int32_t>(samples[index]));
+      if (magnitude > peak) peak = magnitude;
+    }
+  }
+  return peak;
 }
 
-// BLE Callbacks
+void runSelfTest() {
+  const int32_t peak = readMicPeak(500);
+  sendSerial("VSAFE_EVENT=SELF_TEST_COMPLETE,MIC_PEAK=" + String(peak));
+}
+
+void toggleMicTelemetry() {
+  micTelemetryEnabled = !micTelemetryEnabled;
+  sendSerial(String("MIC_TELEMETRY=") + (micTelemetryEnabled ? "ON" : "OFF"));
+}
+
 class BleRxCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* characteristic) override {
     String value = characteristic->getValue().c_str();
@@ -275,8 +281,58 @@ class BleRxCallbacks : public BLECharacteristicCallbacks {
   }
 };
 
+class BleServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer*) override {
+    bleConnected = true;
+  }
+
+  void onDisconnect(BLEServer*) override {
+    bleConnected = false;
+    audioTransferActive = false;
+    BLEDevice::startAdvertising();
+  }
+};
+
+void initBLE() {
+  BLEDevice::init(DEVICE_NAME);
+  BLEDevice::setMTU(247);
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new BleServerCallbacks());
+
+  BLEService* service = bleServer->createService(BLE_SERVICE_UUID);
+
+  bleTxCharacteristic = service->createCharacteristic(
+    BLE_TX_CHAR_UUID,
+    BLECharacteristic::PROPERTY_NOTIFY
+  );
+  bleTxCharacteristic->addDescriptor(new BLE2902());
+
+  bleRxCharacteristic = service->createCharacteristic(
+    BLE_RX_CHAR_UUID,
+    BLECharacteristic::PROPERTY_WRITE
+  );
+  bleRxCharacteristic->setCallbacks(new BleRxCallbacks());
+
+  service->start();
+
+  BLEAdvertising* advertising = BLEDevice::getAdvertising();
+  advertising->addServiceUUID(BLE_SERVICE_UUID);
+  advertising->setScanResponse(true);
+  advertising->setMinPreferred(0x06);
+  advertising->setMinPreferred(0x12);
+  BLEDevice::startAdvertising();
+
+  sendSerial("BLE_READY");
+}
+
 void handleBleCommand(const String& cmd) {
-  if (cmd.startsWith("MODE=")) {
+  if (cmd == "GET_VERSION") {
+    sendFirmwareVersion();
+  } else if (cmd == "GET_STATE") {
+    sendState(currentState);
+  } else if (cmd == "GET_MODE") {
+    sendMode(currentMode);
+  } else if (cmd.startsWith("MODE=")) {
     String mode = cmd.substring(5);
     mode.toUpperCase();
     if (mode == "SILENT") {
@@ -286,19 +342,92 @@ void handleBleCommand(const String& cmd) {
       currentMode = AlertMode::ALARM;
       sendMode(currentMode);
     }
-  } else if (cmd == "SOS_TRIGGER") {
+  } else if (cmd == "SOS_TRIGGER" || cmd == "S") {
     triggerSos();
-  } else if (cmd == "SOS_CANCEL") {
+  } else if (cmd == "SOS_CANCEL" || cmd == "C") {
     cancelSos();
   } else if (cmd == "GET_GPS") {
     if (gpsValid) sendGps(currentLat, currentLon, currentAcc);
   } else if (cmd == "GET_BATTERY") {
     readBattery();
+  } else if (cmd == "RUN_SELF_TEST") {
+    runSelfTest();
+  } else if (cmd == "TOGGLE_MIC") {
+    toggleMicTelemetry();
   } else if (cmd == "START_RECORDING") {
     startAudioRecording();
   } else if (cmd == "STOP_RECORDING") {
     stopAudioRecording();
+  } else if (cmd == "AUDIO_STATUS") {
+    if (audioReady) sendAudioReady();
+    else if (isRecording) sendSerial("AUDIO_RECORDING=" + String(audioTransferId));
+    else sendSerial("AUDIO_EMPTY");
+  } else if (cmd.startsWith("AUDIO_GET:")) {
+    const uint32_t requestedId = strtoul(cmd.substring(10).c_str(), nullptr, 10);
+    if (audioReady && requestedId == audioTransferId && bleConnected) {
+      audioTransferActive = true;
+      sendNextAudioChunk(0);
+    } else {
+      sendSerial("AUDIO_ERROR:Unavailable");
+    }
+  } else if (cmd.startsWith("AUDIO_NEXT:")) {
+    const String args = cmd.substring(11);
+    const int separator = args.indexOf(':');
+    if (separator > 0) {
+      const uint32_t requestedId = strtoul(args.substring(0, separator).c_str(), nullptr, 10);
+      const uint32_t sequence = strtoul(args.substring(separator + 1).c_str(), nullptr, 10);
+      if (audioTransferActive && requestedId == audioTransferId) {
+        sendNextAudioChunk(sequence);
+      }
+    }
+  } else if (cmd.startsWith("AUDIO_ACK:")) {
+    const uint32_t acknowledgedId = strtoul(cmd.substring(10).c_str(), nullptr, 10);
+    if (audioReady && acknowledgedId == audioTransferId) {
+      heap_caps_free(audioPcmBuffer);
+      audioPcmBuffer = nullptr;
+      audioPcmCapacity = 0;
+      audioPcmBytes = 0;
+      audioReady = false;
+      audioTransferActive = false;
+      audioTransferId = 0;
+      sendSerial("AUDIO_CLEARED");
+    }
   }
+}
+
+void sendAudioReady() {
+  const uint32_t durationMs = audioPcmBytes * 1000UL / (SAMPLE_RATE * 2UL);
+  sendSerial("AUDIO_READY=" + String(audioTransferId) + "," +
+             String(audioPcmBytes) + "," + String(durationMs));
+}
+
+void sendNextAudioChunk(uint32_t sequence) {
+  if (!audioTransferActive || !audioReady || !audioPcmBuffer || !bleConnected ||
+      !bleTxCharacteristic) return;
+
+  const size_t offset = static_cast<size_t>(sequence) * AUDIO_CHUNK_BYTES;
+  if (offset >= audioPcmBytes) return;
+
+  const size_t payloadBytes = min(
+    static_cast<size_t>(AUDIO_CHUNK_BYTES),
+    audioPcmBytes - offset
+  );
+  uint8_t packet[AUDIO_PACKET_HEADER + AUDIO_CHUNK_BYTES];
+  packet[0] = AUDIO_PACKET_MAGIC;
+  packet[1] = 1;
+  packet[2] = audioTransferId & 0xFF;
+  packet[3] = (audioTransferId >> 8) & 0xFF;
+  packet[4] = (audioTransferId >> 16) & 0xFF;
+  packet[5] = (audioTransferId >> 24) & 0xFF;
+  packet[6] = sequence & 0xFF;
+  packet[7] = (sequence >> 8) & 0xFF;
+  packet[8] = (sequence >> 16) & 0xFF;
+  packet[9] = (sequence >> 24) & 0xFF;
+  packet[10] = payloadBytes & 0xFF;
+  packet[11] = (payloadBytes >> 8) & 0xFF;
+  memcpy(packet + AUDIO_PACKET_HEADER, audioPcmBuffer + offset, payloadBytes);
+  bleTxCharacteristic->setValue(packet, AUDIO_PACKET_HEADER + payloadBytes);
+  bleTxCharacteristic->notify();
 }
 
 // ============================================================================
@@ -473,112 +602,75 @@ void readBattery() {
 }
 
 // ============================================================================
-// AUDIO RECORDING (WAV to SD)
+// AUDIO RECORDING (PSRAM buffer, no SD card)
 // ============================================================================
 void startAudioRecording() {
-  if (isRecording || !sdReady) return;
-  
-  // Create filename with timestamp
-  char filename[32];
-  snprintf(filename, sizeof(filename), "/rec_%lu.wav", millis());
-  
-  audioFile = SD.open(filename, FILE_WRITE);
-  if (!audioFile) {
-    sendSerial("ERROR: Cannot create audio file");
+  if (isRecording) return;
+  if (audioReady) {
+    sendSerial("AUDIO_ERROR:Previous recording not uploaded");
     return;
   }
   
-  // Write WAV header (placeholder, will update at end)
-  writeWavHeader(audioFile, 0);
-  
+  audioPcmCapacity = SAMPLE_RATE * RECORD_TIME_SEC * 2UL;
+  if (!psramFound()) {
+    audioPcmCapacity = 0;
+    sendSerial("AUDIO_ERROR:PSRAM required");
+    return;
+  }
+  audioPcmBuffer = static_cast<uint8_t*>(
+    heap_caps_malloc(audioPcmCapacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+  );
+  if (!audioPcmBuffer) {
+    audioPcmCapacity = 0;
+    sendSerial("AUDIO_ERROR:PSRAM allocation failed");
+    return;
+  }
+
+  audioPcmBytes = 0;
+  audioTransferId = esp_random();
+  if (audioTransferId == 0) audioTransferId = 1;
   isRecording = true;
-  currentState = DeviceState::RECORDING_AUDIO;
-  audioBufferIdx = 0;
-  
-  sendSerial("RECORDING_STARTED," + String(filename));
+  sendSerial("AUDIO_RECORDING=" + String(audioTransferId));
 }
 
 void stopAudioRecording() {
-  if (!isRecording || !audioFile) return;
-  
-  // Flush remaining buffer
-  if (audioBufferIdx > 0) {
-    size_t bytes = i2s_read_bytes(I2S_PORT, audioBuffer, audioBufferIdx * 2, 100);
-    if (bytes > 0) audioFile.write((uint8_t*)audioBuffer, bytes);
-    audioBufferIdx = 0;
-  }
-  
-  // Update WAV header with correct file size
-  updateWavHeader(audioFile);
-  audioFile.close();
-  audioFile = nullptr;
-  
+  if (!isRecording) return;
+
   isRecording = false;
-  currentState = DeviceState::READY;
-  sendSerial("RECORDING_STOPPED");
+  audioTransferActive = false;
+  audioReady = audioPcmBytes > 0;
+  if (audioReady) {
+    sendAudioReady();
+  } else {
+    heap_caps_free(audioPcmBuffer);
+    audioPcmBuffer = nullptr;
+    audioPcmCapacity = 0;
+    audioTransferId = 0;
+    sendSerial("AUDIO_ERROR:Recording contained no samples");
+  }
 }
 
 void updateAudioRecording() {
-  if (!isRecording || !audioFile) return;
-  
-  // Read I2S data
+  if (!isRecording || !audioPcmBuffer) return;
+
   size_t bytesRead = 0;
-  esp_err_t err = i2s_read(I2S_PORT, audioBuffer + audioBufferIdx, 
-                           (AUDIO_BUFFER_SIZE - audioBufferIdx) * 2, 
-                           &bytesRead, 10);
-  
-  if (err == ESP_OK && bytesRead > 0) {
-    audioBufferIdx += bytesRead / 2;
-    
-    // Write to SD when buffer full
-    if (audioBufferIdx >= AUDIO_BUFFER_SIZE) {
-      audioFile.write((uint8_t*)audioBuffer, AUDIO_BUFFER_SIZE * 2);
-      audioBufferIdx = 0;
-    }
+  const esp_err_t error = i2s_read(
+    I2S_PORT,
+    audioReadBuffer,
+    sizeof(audioReadBuffer),
+    &bytesRead,
+    pdMS_TO_TICKS(20)
+  );
+  if (error != ESP_OK || bytesRead == 0) return;
+
+  const size_t remaining = audioPcmCapacity - audioPcmBytes;
+  const size_t bytesToCopy = min(bytesRead, remaining);
+  memcpy(audioPcmBuffer + audioPcmBytes, audioReadBuffer, bytesToCopy);
+  audioPcmBytes += bytesToCopy;
+
+  if (audioPcmBytes >= audioPcmCapacity) {
+    stopAudioRecording();
   }
-}
-
-void writeWavHeader(File& file, uint32_t dataSize) {
-  // 44-byte WAV header for 16kHz mono 16-bit PCM
-  uint8_t header[44];
-  uint32_t fileSize = 36 + dataSize;
-  uint32_t byteRate = SAMPLE_RATE * 2; // 16-bit mono
-  
-  // RIFF header
-  header[0] = 'R'; header[1] = 'I'; header[2] = 'F'; header[3] = 'F';
-  header[4] = fileSize & 0xFF; header[5] = (fileSize >> 8) & 0xFF;
-  header[6] = (fileSize >> 16) & 0xFF; header[7] = (fileSize >> 24) & 0xFF;
-  header[8] = 'W'; header[9] = 'A'; header[10] = 'V'; header[11] = 'E';
-  
-  // fmt chunk
-  header[12] = 'f'; header[13] = 'm'; header[14] = 't'; header[15] = ' ';
-  header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0; // chunk size
-  header[20] = 1; header[21] = 0; // PCM format
-  header[22] = 1; header[23] = 0; // Mono
-  header[24] = SAMPLE_RATE & 0xFF; header[25] = (SAMPLE_RATE >> 8) & 0xFF;
-  header[26] = (SAMPLE_RATE >> 16) & 0xFF; header[27] = (SAMPLE_RATE >> 24) & 0xFF;
-  header[28] = byteRate & 0xFF; header[29] = (byteRate >> 8) & 0xFF;
-  header[30] = (byteRate >> 16) & 0xFF; header[31] = (byteRate >> 24) & 0xFF;
-  header[32] = 2; header[33] = 0; // Block align
-  header[34] = 16; header[35] = 0; // Bits per sample
-  
-  // data chunk
-  header[36] = 'd'; header[37] = 'a'; header[38] = 't'; header[39] = 'a';
-  header[40] = dataSize & 0xFF; header[41] = (dataSize >> 8) & 0xFF;
-  header[42] = (dataSize >> 16) & 0xFF; header[43] = (dataSize >> 24) & 0xFF;
-  
-  file.write(header, 44);
-}
-
-void updateWavHeader(File& file) {
-  uint32_t fileSize = file.size();
-  uint32_t dataSize = fileSize - 44;
-  
-  file.seek(4);
-  file.write((uint8_t*)&fileSize, 4); // RIFF size
-  
-  file.seek(40);
-  file.write((uint8_t*)&dataSize, 4); // data chunk size
 }
 
 // ============================================================================
@@ -628,10 +720,18 @@ void handleSerialCommand(String cmd) {
     if (mode == "SILENT") currentMode = AlertMode::SILENT;
     else if (mode == "ALARM") currentMode = AlertMode::ALARM;
     sendMode(currentMode);
-  } else if (cmd == "SOS_TRIGGER") {
+  } else if (cmd == "SOS_TRIGGER" || cmd == "S") {
     triggerSos();
-  } else if (cmd == "SOS_CANCEL") {
+  } else if (cmd == "SOS_CANCEL" || cmd == "C") {
     cancelSos();
+  } else if (cmd == "RUN_SELF_TEST" || cmd == "T") {
+    runSelfTest();
+  } else if (cmd == "TOGGLE_MIC" || cmd == "M") {
+    toggleMicTelemetry();
+  } else if (cmd == "AUDIO_STATUS") {
+    if (audioReady) sendAudioReady();
+    else if (isRecording) sendSerial("AUDIO_RECORDING=" + String(audioTransferId));
+    else sendSerial("AUDIO_EMPTY");
   } else if (cmd == "START_RECORDING") {
     startAudioRecording();
   } else if (cmd == "STOP_RECORDING") {
@@ -650,7 +750,6 @@ void setup() {
   
   initPins();
   initGps();
-  initSD();
   initBattery();
   initAudio();
   initBLE();
@@ -685,8 +784,12 @@ void loop() {
     updateSosFeedback();
   }
   
-  if (currentState == DeviceState::RECORDING_AUDIO) {
+  if (isRecording) {
     updateAudioRecording();
+  }
+  if (micTelemetryEnabled && !isRecording && now - lastMicTelemetry >= 100) {
+    lastMicTelemetry = now;
+    sendSerial("VU:" + String(readMicPeak(10)));
   }
   
   // Periodic tasks

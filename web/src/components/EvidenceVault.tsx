@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { cn, formatBytes, formatDateTime, computeSha256Async } from "@/lib/utils";
 import { FileAudio, Activity, Copy, Check, AlertTriangle, Download, Trash2, Mic, Upload, X, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
+import { uploadEvidenceBlob } from "@/lib/evidenceUpload";
 import { supabase, uploadToStorage, getSignedDownloadUrl, STORAGE_BUCKETS } from "@/lib/supabase";
 import { useToast } from "@/components/ui/toaster";
 import { enqueueOfflineItem, enqueueAudioBlob, getPendingAudio } from "@/lib/offlineQueue";
@@ -344,27 +345,11 @@ export function EvidenceVaultWorkspace() {
       const activeIncident = await api.getActiveIncident();
       if (!activeIncident) throw new Error("An active SOS incident is required to attach evidence");
 
-      const sha256 = await computeSha256Async(recordedBlob);
       const filename = `recording_${Date.now()}.${extension}`;
-      const uploadUrlResp = await api.getEvidenceUploadUrl({
+      await uploadEvidenceBlob(recordedBlob, {
+        incidentId: activeIncident.id,
         filename,
-        content_type: contentType,
-        byte_size: recordedBlob.size,
-      });
-      
-      const uploadResponse = await fetch(uploadUrlResp.upload_url, {
-        method: "PUT",
-        body: recordedBlob,
-        headers: { "Content-Type": contentType },
-      });
-      if (!uploadResponse.ok) throw new Error("Could not upload the recording");
-      
-      await api.confirmEvidenceUpload({
-        storage_path: uploadUrlResp.storage_path,
-        incident_id: activeIncident.id,
-        original_filename: filename,
-        client_sha256: sha256,
-        duration_seconds: recordedDurationSeconds ?? undefined,
+        durationSeconds: recordedDurationSeconds ?? undefined,
       });
       
       toast({ title: "Recording Uploaded", variant: "success" });
@@ -396,26 +381,9 @@ export function EvidenceVaultWorkspace() {
       const activeIncident = await api.getActiveIncident();
       if (!activeIncident) throw new Error("An active SOS incident is required to attach evidence");
 
-      const sha256 = await computeSha256Async(file);
-      const uploadUrlResp = await api.getEvidenceUploadUrl({
+      await uploadEvidenceBlob(file, {
+        incidentId: activeIncident.id,
         filename: file.name,
-        content_type: file.type,
-        byte_size: file.size,
-      });
-      
-      const uploadResponse = await fetch(uploadUrlResp.upload_url, {
-        method: "PUT",
-        body: file,
-        headers: { "Content-Type": file.type },
-      });
-      if (!uploadResponse.ok) throw new Error("Could not upload the selected file");
-      
-      await api.confirmEvidenceUpload({
-        storage_path: uploadUrlResp.storage_path,
-        incident_id: activeIncident.id,
-        original_filename: file.name,
-        client_sha256: sha256,
-        duration_seconds: undefined,
       });
       
       toast({ title: "File Uploaded", variant: "success" });

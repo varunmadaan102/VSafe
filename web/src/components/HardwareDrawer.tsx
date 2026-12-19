@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
-import { X, Terminal, Square, RotateCcw, Volume2, VolumeX, Mic, Trash2, Copy, Check, ShieldAlert, Shield } from "lucide-react";
+import { Bluetooth, X, Terminal, Square, RotateCcw, Volume2, VolumeX, Mic, Trash2, Copy, Check, ShieldAlert, Shield } from "lucide-react";
 import { serialParser } from "@/lib/serialParser";
 import type { ESP32Event } from "@/types";
 import { api } from "@/lib/api";
 import { computeSha256Async } from "@/lib/utils";
 import { useToast } from "@/components/ui/toaster";
+import { useVSafeSerial } from "@/hooks";
 
 interface HardwareDrawerProps {
   isOpen: boolean;
@@ -16,38 +17,48 @@ interface HardwareDrawerProps {
 
 export function HardwareDrawer({ isOpen, onClose }: HardwareDrawerProps) {
   const { toast } = useToast();
+  const [hardwareState, hardwareActions] = useVSafeSerial();
+  const { connected: isConnected, connecting, transport, eventHistory, lastEvent } = hardwareState;
+  const { connectDevice, connectBluetoothDevice, disconnectDevice } = hardwareActions;
   const [consoleLines, setConsoleLines] = useState<string[]>([]);
-  const [isConnected, setIsConnected] = useState(false);
-  const [firmwareVersion, setFirmwareVersion] = useState<string | null>(null);
-  const [currentState, setCurrentState] = useState<"READY" | "SOS_ACTIVE" | null>(null);
-  const [currentMode, setCurrentMode] = useState<"silent" | "alarm" | null>(null);
+  const [simulatedState, setSimulatedState] = useState<"READY" | "SOS_ACTIVE" | null>(null);
+  const [simulatedMode, setSimulatedMode] = useState<"silent" | "alarm" | null>(null);
   const [isSimulating, setIsSimulating] = useState(false);
   const consoleRef = useRef<HTMLDivElement>(null);
+  const loggedEventCountRef = useRef(0);
 
-  // Handle serial events
+  const currentState = lastEvent
+    ? lastEvent.state
+    : simulatedState;
+  const currentMode = lastEvent
+    ? lastEvent.mode.toLowerCase() as "silent" | "alarm"
+    : simulatedMode;
+
+  // Keep the diagnostics console connected to the single shared browser/device session.
+  useEffect(() => {
+    const newEvents = eventHistory.slice(loggedEventCountRef.current);
+    loggedEventCountRef.current = eventHistory.length;
+    if (newEvents.length === 0) return;
+    const lines = newEvents.map((event) => {
+      const timestamp = new Date().toLocaleTimeString();
+      return `[${timestamp}] ${event.raw_line || event.type}`;
+    });
+    setConsoleLines((previous) => [...previous, ...lines].slice(-200));
+  }, [eventHistory]);
+
   useEffect(() => {
     const handler = (event: ESP32Event) => {
       const timestamp = new Date().toLocaleTimeString();
-      const line = `[${timestamp}] ${event.raw_line}`;
-      setConsoleLines((prev) => [...prev.slice(-199), line]);
+      setConsoleLines((previous) => [...previous.slice(-199), `[${timestamp}] [SIM] ${event.raw_line}`]);
+      const state = event.parsed_data.state;
+      const eventType = String(event.parsed_data.type ?? event.raw_line.split("=")[1]?.split(",")[0] ?? "");
+      const mode = String(event.parsed_data.mode ?? "").toLowerCase();
+      if (state === "READY" || state === "SOS_ACTIVE") setSimulatedState(state);
+      if (mode === "silent" || mode === "alarm") setSimulatedMode(mode);
+      if (eventType === "SOS_TRIGGERED") setSimulatedState("SOS_ACTIVE");
+      if (eventType === "SOS_CANCELLED" || eventType === "SOS_DISARMED") setSimulatedState("READY");
     };
-
-    const removeHandler = serialParser.addHandler(handler);
-    setIsConnected(serialParser.isConnected());
-    setFirmwareVersion(serialParser.getFirmwareVersion());
-    setCurrentState(serialParser.getCurrentState());
-    setCurrentMode(serialParser.getCurrentMode());
-
-    const interval = setInterval(() => {
-      setIsConnected(serialParser.isConnected());
-      setCurrentState(serialParser.getCurrentState());
-      setCurrentMode(serialParser.getCurrentMode());
-    }, 1000);
-
-    return () => {
-      clearInterval(interval);
-      removeHandler();
-    };
+    return serialParser.addHandler(handler);
   }, []);
 
   // Scroll to bottom
@@ -64,21 +75,27 @@ export function HardwareDrawer({ isOpen, onClose }: HardwareDrawerProps) {
 
   const handleConnect = async () => {
     try {
-      await serialParser.connect(115200);
-      toast({ title: "Connected", description: "ESP32-S3 serial connection established", variant: "success" });
-      setIsConnected(true);
+      await connectDevice();
+      toast({ title: "Connected", description: "ESP32-S3 USB serial connection established", variant: "success" });
     } catch (error) {
       toast({ title: "Connection Failed", description: (error as Error).message, variant: "error" });
     }
   };
 
+  const handleBluetoothConnect = async () => {
+    try {
+      await connectBluetoothDevice();
+      toast({ title: "Connected", description: "ESP32-S3 BLE connection established", variant: "success" });
+    } catch (error) {
+      toast({ title: "Bluetooth Connection Failed", description: (error as Error).message, variant: "error" });
+    }
+  };
+
   const handleDisconnect = async () => {
     try {
-      await serialParser.disconnect();
-      setIsConnected(false);
+      await disconnectDevice();
       toast({ title: "Disconnected", variant: "default" });
     } catch (error) {
-      setIsConnected(serialParser.isConnected());
       toast({ title: "Disconnect Failed", description: (error as Error).message, variant: "error" });
     }
   };
@@ -102,7 +119,7 @@ export function HardwareDrawer({ isOpen, onClose }: HardwareDrawerProps) {
     const newMode = currentMode === "silent" ? "alarm" : "silent";
     serialParser.simulateModeChange(newMode);
     addConsoleLine(`MODE=${newMode.toUpperCase()}`);
-    setCurrentMode(newMode);
+    setSimulatedMode(newMode);
   };
 
   const simulateAudioCapture = async () => {
@@ -211,7 +228,7 @@ export function HardwareDrawer({ isOpen, onClose }: HardwareDrawerProps) {
               "badge",
               isConnected ? "bg-emerald-500/20 text-emerald-400" : "bg-slate-500/20 text-white"
             )}>
-              {isConnected ? "Connected" : "Disconnected"}
+              {isConnected ? (transport === "bluetooth" ? "Bluetooth LE" : "USB Serial") : "Disconnected"}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -226,10 +243,14 @@ export function HardwareDrawer({ isOpen, onClose }: HardwareDrawerProps) {
 
         {/* Connection Controls */}
         {!isConnected && (
-          <div className="p-4 border-b border-slate-800">
-            <button onClick={handleConnect} className="btn-primary w-full" disabled={isSimulating}>
+          <div className="p-4 border-b border-slate-800 flex flex-col gap-2">
+            <button onClick={handleConnect} className="btn-primary w-full" disabled={connecting || isSimulating}>
               <RotateCcw className="w-4 h-4" />
-              Connect to ESP32-S3 (115200 baud)
+              Connect via USB
+            </button>
+            <button onClick={handleBluetoothConnect} className="btn-outline w-full" disabled={connecting || isSimulating}>
+              <Bluetooth className="w-4 h-4" />
+              Connect via Bluetooth LE
             </button>
           </div>
         )}
@@ -237,8 +258,8 @@ export function HardwareDrawer({ isOpen, onClose }: HardwareDrawerProps) {
         {isConnected && (
           <div className="p-4 border-b border-slate-800 space-y-2">
             <div className="flex items-center justify-between text-sm">
-              <span className="text-slate-400">Firmware</span>
-              <span className="font-mono text-cyan-400">{firmwareVersion || "Unknown"}</span>
+              <span className="text-slate-400">Transport</span>
+              <span className="font-mono text-cyan-400">{transport === "bluetooth" ? "BLE NUS" : "USB CDC · 115200 baud"}</span>
             </div>
             <div className="flex items-center justify-between text-sm">
               <span className="text-slate-400">State</span>
@@ -258,7 +279,7 @@ export function HardwareDrawer({ isOpen, onClose }: HardwareDrawerProps) {
                 {currentMode?.toUpperCase() || "Unknown"}
               </span>
             </div>
-            <button onClick={handleDisconnect} className="btn-outline w-full text-xs">
+            <button onClick={() => void handleDisconnect()} className="btn-outline w-full text-xs">
               Disconnect
             </button>
           </div>

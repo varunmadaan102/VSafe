@@ -1,5 +1,5 @@
 // VSafe Web - Hooks Barrel Export
-export { useVSafeSerial } from './useVSafeSerial';
+export { useVSafeSerial, VSafeSerialProvider } from './useVSafeSerial';
 export type { 
   VSafeSerialState, 
   VSafeSerialActions, 
@@ -7,7 +7,10 @@ export type {
   SOSRecord,
   VSafeState,
   VSafeMode,
-  VSafeEventType
+  VSafeEventType,
+  VSafeTransport,
+  AudioTransferState,
+  AudioTransferStatus,
 } from './useVSafeSerial';
 
 export { useOfflineQueue } from './useOfflineQueue';

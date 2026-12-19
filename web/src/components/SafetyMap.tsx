@@ -99,7 +99,7 @@ const LeafletMap = () => {
       if (filters.condition) params.condition = filters.condition;
       const response = await api.listSafetyReports(params);
       setReports(response.items);
-      updateMarkers(response.items);
+      await updateMarkers(response.items);
     } catch (error) {
       toast({ title: "Failed to load reports", variant: "error" });
     } finally {
@@ -108,9 +108,15 @@ const LeafletMap = () => {
   };
   loadReportsRef.current = loadReports;
 
-  const updateMarkers = (newReports: SafetyReport[]) => {
+  useEffect(() => {
+    if (mapInstanceRef.current) {
+      void loadReportsRef.current();
+    }
+  }, [filters.provenance, filters.condition]);
+
+  const updateMarkers = async (newReports: SafetyReport[]) => {
     if (!mapInstanceRef.current) return;
-    const L = require("leaflet").default;
+    const L = (await import("leaflet")).default;
 
     // Remove old markers not in new reports
     const newIds = new Set(newReports.map((r) => r.id));
@@ -275,6 +281,7 @@ const LeafletMap = () => {
           <div className="flex items-center gap-2">
             <Filter className="w-4 h-4 text-slate-400" />
             <select
+              aria-label="Filter by report provenance"
               value={filters.provenance}
               onChange={(e) => setFilters({ ...filters, provenance: e.target.value })}
               className="input py-1.5 text-sm bg-slate-900/80"
@@ -286,6 +293,7 @@ const LeafletMap = () => {
               <option value="unverified">Unverified</option>
             </select>
             <select
+              aria-label="Filter by streetlight condition"
               value={filters.condition}
               onChange={(e) => setFilters({ ...filters, condition: e.target.value })}
               className="input py-1.5 text-sm bg-slate-900/80"

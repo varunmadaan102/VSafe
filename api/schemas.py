@@ -1,7 +1,7 @@
 import enum
 import uuid
 from datetime import datetime
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Generic, TypeVar
 from pydantic import BaseModel, Field, EmailStr, HttpUrl, field_validator, model_validator
 from pydantic.config import ConfigDict
 
@@ -420,8 +420,11 @@ class ESP32Event(BaseModel):
 
 
 # Pagination
-class PaginatedResponse(BaseModel):
-    items: List[Any]
+ResponseT = TypeVar("ResponseT")
+
+
+class PaginatedResponse(BaseModel, Generic[ResponseT]):
+    items: List[ResponseT]
     total: int
     page: int
     page_size: int

@@ -13,7 +13,7 @@ from api.schemas import AuditLogResponse, PaginatedResponse
 router = APIRouter(prefix="/audit", tags=["audit"])
 
 
-@router.get("", response_model=PaginatedResponse)
+@router.get("", response_model=PaginatedResponse[AuditLogResponse])
 async def list_audit_logs(
     action: Optional[AuditAction] = None,
     entity_type: Optional[str] = None,
@@ -44,7 +44,7 @@ async def list_audit_logs(
     total = query.count()
     logs = query.order_by(desc(AuditLog.created_at)).offset((page - 1) * page_size).limit(page_size).all()
 
-    return PaginatedResponse(
+    return PaginatedResponse[AuditLogResponse](
         items=logs,
         total=total,
         page=page,

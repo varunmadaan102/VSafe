@@ -210,7 +210,7 @@ async def request_footage(
     return footage_request
 
 
-@router.get("/requests", response_model=PaginatedResponse)
+@router.get("/requests", response_model=PaginatedResponse[CCTVFootageRequestResponse])
 async def list_footage_requests(
     status_filter: Optional[CCTVRequestStatus] = None,
     camera_id: Optional[uuid.UUID] = None,
@@ -241,7 +241,7 @@ async def list_footage_requests(
     total = query.count()
     requests = query.order_by(CCTVFootageRequest.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
 
-    return PaginatedResponse(
+    return PaginatedResponse[CCTVFootageRequestResponse](
         items=requests,
         total=total,
         page=page,

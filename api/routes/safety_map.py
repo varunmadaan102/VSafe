@@ -55,7 +55,7 @@ async def create_safety_report(
     return report
 
 
-@router.get("/reports", response_model=PaginatedResponse)
+@router.get("/reports", response_model=PaginatedResponse[SafetyReportResponse])
 async def list_safety_reports(
     provenance: Optional[ReportProvenance] = None,
     condition: Optional[StreetlightCondition] = None,
@@ -86,7 +86,7 @@ async def list_safety_reports(
     total = query.count()
     reports = query.order_by(SafetyReport.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
 
-    return PaginatedResponse(
+    return PaginatedResponse[SafetyReportResponse](
         items=reports,
         total=total,
         page=page,

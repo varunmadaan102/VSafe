@@ -271,9 +271,11 @@ Layer 4: Bottom (Signals + Components)
 ### Build Options
 | Method | Command | Best For |
 |--------|---------|----------|
-| **PlatformIO** | `pio run -t upload` | Arduino-style, easy libs |
+| **PlatformIO** | `pio run --target upload` | Generic ESP32-S3 DevKitC-1 |
 | **ESP-IDF** | `idf.py flash monitor` | Production, OTA, size optimization |
-| **Arduino IDE** | Sketch → Upload | Quick prototyping |
+| **Arduino IDE** | Open `hardware/esp32_firmware/vsafe_web_bridge/vsafe_web_bridge.ino` | YD-ESP32-23 board firmware |
+
+The Arduino IDE sketch matches the YD-ESP32-23 pinout above and supports BLE NUS plus up to 30 seconds of audio buffered in PSRAM. Audio transfer uses Web Bluetooth and does not require an SD card. Enable the board's 8 MB OPI PSRAM and 16 MB flash in the Arduino IDE board settings before uploading.
 
 ### Flash Commands
 ```bash
@@ -316,13 +318,12 @@ esptool.py --chip esp32s3 --port /dev/ttyUSB0 erase_flash
 - [ ] 3.3V rail stable (no ripple >50mV)
 - [ ] ESP32 boots, serial console at 115200
 - [ ] USB-CDC enumerates on host (Web Serial works)
-- [ ] BLE advertises "VSafe-S3", connectable
+- [ ] BLE advertises "VSafe-S3" and the website connects using Web Bluetooth
 - [ ] SOS button triggers serial event
 - [ ] Mode toggle changes MODE=SILENT/ALARM
 - [ ] Buzzer/haptic respond to SOS
 - [ ] GNSS gets fix (indoor: may need 5-10min)
-- [ ] SD card mounts, can write WAV
-- [ ] MEMS mic records audio (check WAV header)
+- [ ] MEMS mic records 16 kHz mono audio in PSRAM; website receives and uploads the WAV
 - [ ] MAX17048 reports voltage + SOC
 - [ ] Deep sleep + wake on button works
 - [ ] OTA update via HTTPS works

@@ -1,38 +1,46 @@
 "use client";
 
-import { Cpu, Wifi, WifiOff, Bluetooth, BluetoothOff, AlertTriangle, CheckCircle2, RefreshCw, AlertCircle, PlayCircle, PauseCircle, Terminal, Zap, Shield } from "lucide-react";
+import { AlertCircle, AlertTriangle, Bluetooth, CheckCircle2, Cpu, PauseCircle, RefreshCw, Shield, Terminal, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { VSafeEvent, SOSRecord } from "@/hooks/useVSafeSerial";
+import type { AudioTransferState, VSafeEvent, VSafeTransport, SOSRecord } from "@/hooks/useVSafeSerial";
 
 interface HardwareStatusPanelProps {
   connected: boolean;
   connecting: boolean;
+  transport: VSafeTransport;
   lastEvent: VSafeEvent | null;
   eventHistory: VSafeEvent[];
   error: string | null;
   sosRecord: SOSRecord | null;
+  audioTransfer: AudioTransferState;
   onConnect: () => void;
+  onConnectBluetooth: () => void;
   onDisconnect: () => void;
   onSelfTest: () => void;
   onRequestStatus: () => void;
   onRemoteSOS: () => void;
   onRemoteDisarm: () => void;
+  onRetryAudioUpload: () => void;
   onClearError: () => void;
 }
 
 export function HardwareStatusPanel({
   connected,
   connecting,
+  transport,
   lastEvent,
   eventHistory,
   error,
   sosRecord,
+  audioTransfer,
   onConnect,
+  onConnectBluetooth,
   onDisconnect,
   onSelfTest,
   onRequestStatus,
   onRemoteSOS,
   onRemoteDisarm,
+  onRetryAudioUpload,
   onClearError,
 }: HardwareStatusPanelProps) {
   const getStatusColor = (connected: boolean) => 
@@ -88,7 +96,11 @@ export function HardwareStatusPanel({
         <div className="flex flex-wrap gap-2">
           <button onClick={onConnect} className="btn-primary" disabled={connecting}>
             <Cpu className="w-4 h-4 mr-2" />
-            Connect ESP32-S3 (115200 baud)
+            Connect USB
+          </button>
+          <button onClick={onConnectBluetooth} className="btn-outline" disabled={connecting}>
+            <Bluetooth className="w-4 h-4 mr-2" />
+            Connect Bluetooth
           </button>
           <button onClick={onSelfTest} className="btn-outline" disabled={connecting}>
             <RefreshCw className="w-4 h-4 mr-2" />
@@ -99,6 +111,9 @@ export function HardwareStatusPanel({
 
       {connected && (
         <div className="flex flex-wrap gap-2">
+          <span className="badge bg-cyan-500/10 text-cyan-300 border-cyan-500/30">
+            {transport === "bluetooth" ? "Bluetooth LE" : "USB Serial"}
+          </span>
           <button onClick={onDisconnect} className="btn-outline">
             <PauseCircle className="w-4 h-4 mr-2" />
             Disconnect
@@ -113,6 +128,48 @@ export function HardwareStatusPanel({
           </button>
         </div>
       )}
+
+      <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-3" role="status" aria-live="polite">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <Upload className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+            <div>
+              <p className="text-sm font-medium text-slate-200">Audio evidence</p>
+              <p className="mt-1 text-xs text-slate-400">
+                {audioTransfer.message || "On SOS, audio is held temporarily in ESP32 PSRAM (up to 30 seconds)."}
+              </p>
+              {audioTransfer.error && <p className="mt-1 text-xs text-red-300">{audioTransfer.error}</p>}
+            </div>
+          </div>
+          {(audioTransfer.status === "ready" || (
+            audioTransfer.status === "error" &&
+            (
+              audioTransfer.message?.includes("buffer") ||
+              audioTransfer.message?.includes("disconnected") ||
+              audioTransfer.message?.includes("upload failed") ||
+              audioTransfer.message?.includes("Bluetooth transfer")
+            )
+          )) && (
+            transport === "bluetooth" ? (
+              <button onClick={onRetryAudioUpload} className="btn-outline shrink-0 text-xs">
+                Retry transfer
+              </button>
+            ) : (
+              <button onClick={onConnectBluetooth} className="btn-outline shrink-0 text-xs">
+                Connect BLE
+              </button>
+            )
+          )}
+        </div>
+        {(audioTransfer.status === "transferring" || audioTransfer.status === "uploading") && (
+          <progress
+            className="mt-3 h-1.5 w-full accent-cyan-500"
+            max={100}
+            value={audioTransfer.progress}
+            aria-label="Audio transfer progress"
+          />
+        )}
+      </div>
 
       {/* Error Display */}
       {error && (
@@ -208,7 +265,7 @@ export function HardwareStatusPanel({
             </button>
           </div>
           <p className="mt-2 text-xs text-slate-500">
-            Commands sent via Web Serial API at 115200 baud
+            Commands sent over {transport === "bluetooth" ? "Bluetooth LE" : "USB Web Serial"}.
           </p>
         </div>
       )}

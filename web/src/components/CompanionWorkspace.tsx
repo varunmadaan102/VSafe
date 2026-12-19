@@ -20,8 +20,18 @@ export function CompanionWorkspace() {
 
   // Hardware Serial Integration
   const [serialState, serialActions] = useVSafeSerial();
-  const { connected, connecting, lastEvent, eventHistory, error: serialError, sosRecord } = serialState;
-  const { connectDevice, disconnectDevice, triggerRemoteSOS, disarmRemoteSOS, requestStatus, runSelfTest, clearError } = serialActions;
+  const { connected, connecting, transport, lastEvent, eventHistory, error: serialError, sosRecord, audioTransfer } = serialState;
+  const {
+    connectDevice,
+    connectBluetoothDevice,
+    disconnectDevice,
+    triggerRemoteSOS,
+    disarmRemoteSOS,
+    requestStatus,
+    runSelfTest,
+    retryAudioUpload,
+    clearError,
+  } = serialActions;
 
   // Load active incident from API (fallback for non-hardware users)
   const loadActiveIncident = useCallback(async () => {
@@ -105,15 +115,28 @@ export function CompanionWorkspace() {
   const handleConnectHardware = async () => {
     try {
       await connectDevice();
-      toast({ title: "Hardware Connected", description: "ESP32-S3 serial bridge active", variant: "success" });
+      toast({ title: "Hardware Connected", description: "ESP32-S3 USB serial bridge active", variant: "success" });
     } catch (err) {
       toast({ title: "Connection Failed", description: (err as Error).message, variant: "error" });
     }
   };
 
+  const handleConnectBluetooth = async () => {
+    try {
+      await connectBluetoothDevice();
+      toast({ title: "Bluetooth Connected", description: "ESP32-S3 BLE bridge active", variant: "success" });
+    } catch (err) {
+      toast({ title: "Bluetooth Connection Failed", description: (err as Error).message, variant: "error" });
+    }
+  };
+
   const handleDisconnectHardware = async () => {
-    await disconnectDevice();
-    toast({ title: "Hardware Disconnected", variant: "default" });
+    try {
+      await disconnectDevice();
+      toast({ title: "Hardware Disconnected", variant: "default" });
+    } catch (err) {
+      toast({ title: "Disconnect Failed", description: (err as Error).message, variant: "error" });
+    }
   };
 
   const handleRunSelfTest = async () => {
@@ -127,13 +150,21 @@ export function CompanionWorkspace() {
   };
 
   const handleRemoteSOS = async () => {
-    await triggerRemoteSOS();
-    toast({ title: "Remote SOS Triggered", description: "Hardware SOS activated", variant: "warning" });
+    try {
+      await triggerRemoteSOS();
+      toast({ title: "Remote SOS Sent", description: "ESP32 will confirm the SOS state", variant: "warning" });
+    } catch (err) {
+      toast({ title: "Hardware Command Failed", description: (err as Error).message, variant: "error" });
+    }
   };
 
   const handleRemoteDisarm = async () => {
-    await disarmRemoteSOS();
-    toast({ title: "Remote Disarm Sent", description: "Hardware disarm command sent", variant: "default" });
+    try {
+      await disarmRemoteSOS();
+      toast({ title: "Remote Disarm Sent", description: "ESP32 will confirm the disarm state", variant: "default" });
+    } catch (err) {
+      toast({ title: "Hardware Command Failed", description: (err as Error).message, variant: "error" });
+    }
   };
 
   return (
@@ -143,16 +174,22 @@ export function CompanionWorkspace() {
         <HardwareStatusPanel
           connected={connected}
           connecting={connecting}
+          transport={transport}
           lastEvent={lastEvent}
           eventHistory={eventHistory}
           error={serialError}
           sosRecord={sosRecord}
+          audioTransfer={audioTransfer}
           onConnect={handleConnectHardware}
+          onConnectBluetooth={handleConnectBluetooth}
           onDisconnect={handleDisconnectHardware}
           onSelfTest={handleRunSelfTest}
           onRequestStatus={handleRequestStatus}
           onRemoteSOS={handleRemoteSOS}
           onRemoteDisarm={handleRemoteDisarm}
+          onRetryAudioUpload={() => void retryAudioUpload().catch((err) => {
+            toast({ title: "Audio Upload Failed", description: (err as Error).message, variant: "error" });
+          })}
           onClearError={clearError}
         />
       </section>
@@ -163,6 +200,10 @@ export function CompanionWorkspace() {
           mode={mode}
           onIncidentCreated={handleIncidentCreated}
           onIncidentCancelled={handleIncidentCancelled}
+          hardwareConnected={connected}
+          hardwareMode={lastEvent?.mode.toLowerCase() as "silent" | "alarm" | undefined}
+          onRemoteSOS={() => void handleRemoteSOS()}
+          onRemoteDisarm={() => void handleRemoteDisarm()}
         />
       </section>
 

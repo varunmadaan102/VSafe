@@ -15,15 +15,15 @@ import {
   BellOff,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { serialParser } from "@/lib/serialParser";
-import { useOfflineQueue } from "@/hooks/useOfflineQueue";
+import { useOfflineQueue, useVSafeSerial } from "@/hooks";
 import { HardwareDrawer } from "./HardwareDrawer";
 import type { User as VSafeUser } from "@/types";
 
 export function StatusBar({ user, onSignOut }: { user: VSafeUser; onSignOut: () => Promise<void> }) {
   const [hardwareDrawerOpen, setHardwareDrawerOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
-  const [hardwareConnected, setHardwareConnected] = useState(false);
+  const [hardwareState] = useVSafeSerial();
+  const { connected: hardwareConnected, transport } = hardwareState;
   const { queueCount, isProcessing, processQueue } = useOfflineQueue();
 
   // Check online status
@@ -37,16 +37,6 @@ export function StatusBar({ user, onSignOut }: { user: VSafeUser; onSignOut: () 
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
     };
-  }, []);
-
-  // Check hardware connection
-  useEffect(() => {
-    const checkHardware = () => {
-      setHardwareConnected(serialParser.isConnected());
-    };
-    checkHardware();
-    const interval = setInterval(checkHardware, 2000);
-    return () => clearInterval(interval);
   }, []);
 
   const userRole = user.role || "user";
@@ -112,7 +102,7 @@ export function StatusBar({ user, onSignOut }: { user: VSafeUser; onSignOut: () 
                   : "bg-slate-500/10 text-slate-400 border-slate-500/30"
               )}>
                 <Cpu className="w-3 h-3" />
-                <span>{hardwareConnected ? "ESP32 Connected" : "No Hardware"}</span>
+                <span>{hardwareConnected ? `ESP32 ${transport === "bluetooth" ? "BLE" : "USB"}` : "No Hardware"}</span>
               </div>
             </div>
 

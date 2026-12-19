@@ -11,6 +11,7 @@ import { CompanionWorkspace } from "@/components/CompanionWorkspace";
 import { SafetyMapWorkspace } from "@/components/SafetyMap";
 import { EvidenceVaultWorkspace } from "@/components/EvidenceVault";
 import { ResponderWorkspace } from "@/components/ResponderWorkspace";
+import { VSafeSerialProvider } from "@/hooks";
 import type { WorkspaceId, User } from "@/types";
 
 export default function Home() {
@@ -340,22 +341,24 @@ export default function Home() {
 
   // Main App Layout
   return (
-    <div className="min-h-screen bg-obsidian-DEFAULT flex flex-col">
-      <StatusBar user={user} onSignOut={handleSignOut} />
-      <WorkspaceTabs
-        activeWorkspace={activeWorkspace}
-        onChange={setActiveWorkspace}
-        hasActiveIncident={hasActiveIncident}
-        incidentMode={incidentMode}
-      />
-      <main className="flex-1 overflow-y-auto">
-        <div className="animate-in">
-          {activeWorkspace === "companion" && <CompanionWorkspace />}
-          {activeWorkspace === "safety-map" && <SafetyMapWorkspace />}
-          {activeWorkspace === "evidence" && <EvidenceVaultWorkspace />}
-          {activeWorkspace === "responder" && <ResponderWorkspace />}
-        </div>
-      </main>
-    </div>
+    <VSafeSerialProvider>
+      <div className="min-h-screen bg-obsidian-DEFAULT flex flex-col">
+        <StatusBar user={user} onSignOut={handleSignOut} />
+        <WorkspaceTabs
+          activeWorkspace={activeWorkspace}
+          onChange={setActiveWorkspace}
+          hasActiveIncident={hasActiveIncident}
+          incidentMode={incidentMode}
+        />
+        <main className="flex-1 overflow-y-auto">
+          <div className="animate-in">
+            {activeWorkspace === "companion" && <CompanionWorkspace />}
+            {activeWorkspace === "safety-map" && <SafetyMapWorkspace />}
+            {activeWorkspace === "evidence" && <EvidenceVaultWorkspace />}
+            {activeWorkspace === "responder" && <ResponderWorkspace />}
+          </div>
+        </main>
+      </div>
+    </VSafeSerialProvider>
   );
 }

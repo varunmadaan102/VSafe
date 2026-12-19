@@ -127,7 +127,7 @@ async def cancel_journey_checkin(
 
 
 # Admin: List all journey check-ins
-@router.get("/admin/all", response_model=PaginatedResponse)
+@router.get("/admin/all", response_model=PaginatedResponse[JourneyCheckInResponse])
 async def admin_list_journey_checkins(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -138,7 +138,7 @@ async def admin_list_journey_checkins(
     total = query.count()
     items = query.order_by(JourneyCheckIn.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
     
-    return PaginatedResponse(
+    return PaginatedResponse[JourneyCheckInResponse](
         items=items,
         total=total,
         page=page,
