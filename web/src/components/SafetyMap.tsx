@@ -116,9 +116,17 @@ const LeafletMap = () => {
       .join("; ");
     const description = entered.length > 3 ? `${summary}; and ${entered.length - 3} more` : summary;
     toast({ title: "Unsafe area nearby", description, variant: "warning" });
-    if ("vibrate" in navigator) navigator.vibrate([220, 100, 220]);
-    if ("Notification" in window && Notification.permission === "granted") {
-      new Notification("VSafe: unsafe area nearby", { body: description, tag: "vsafe-unsafe-area" });
+    if (typeof navigator.vibrate === "function") navigator.vibrate([220, 100, 220]);
+    if ("Notification" in window && window.isSecureContext && Notification.permission === "granted") {
+      try {
+        new Notification("VSafe: unsafe area nearby", { body: description, tag: "vsafe-unsafe-area" });
+      } catch (error) {
+        toast({
+          title: "Browser notification unavailable",
+          description: error instanceof Error ? error.message : "The in-app and device alerts still work.",
+          variant: "error",
+        });
+      }
     }
     if (hardwareConnected) {
       void triggerSafetyWarning().catch((error) => {
