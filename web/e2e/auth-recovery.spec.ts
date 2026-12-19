@@ -114,6 +114,13 @@ test("shares the Supabase session with workspace controls", async ({ page }) => 
   await page.route("**/api/**", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: "[]" })
   );
+  await page.route("**/api/safety-map/reports*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: [] }),
+    })
+  );
   await page.route("**/api/incidents/active", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: "null" })
   );
@@ -149,6 +156,12 @@ test("shares the Supabase session with workspace controls", async ({ page }) => 
     if (!headerBox || !workspaceTabBox) throw new Error("Dashboard navigation should be measurable");
     expect(workspaceTabBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
   }
+
+  await page.route("https://*.tile.openstreetmap.org/**", (route) => route.abort());
+  await page.getByRole("tab", { name: "Safety Map & Streetlights" }).click();
+  const mapTile = page.locator(".leaflet-container img.leaflet-tile").first();
+  await expect(mapTile).toBeAttached();
+  await expect.poll(() => mapTile.evaluate((tile) => getComputedStyle(tile).position)).toBe("absolute");
 
   await signOutButton.click();
   await expect(page.getByRole("button", { name: "Sign In" })).toBeVisible();
