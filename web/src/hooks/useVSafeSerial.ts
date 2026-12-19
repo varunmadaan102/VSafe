@@ -117,6 +117,7 @@ export interface VSafeSerialActions {
   disarmRemoteSOS: () => Promise<void>;
   requestStatus: () => Promise<void>;
   runSelfTest: () => Promise<void>;
+  triggerSafetyWarning: () => Promise<void>;
   toggleMicVUMeter: () => Promise<void>;
   retryAudioUpload: () => Promise<void>;
   clearError: () => void;
@@ -141,6 +142,7 @@ const BLE_RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 const AUDIO_PACKET_MAGIC = 0xa5;
 const AUDIO_PACKET_HEADER_BYTES = 12;
 const AUDIO_CHUNK_BYTES = 180;
+const AUDIO_WINDOW_CHUNKS = 8;
 
 function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -615,10 +617,13 @@ function useVSafeSerialController(): [VSafeSerialState, VSafeSerialActions] {
       error: null,
     });
 
-    if (expectedAudioSequenceRef.current < totalChunks) {
+    if (
+      expectedAudioSequenceRef.current < totalChunks &&
+      expectedAudioSequenceRef.current % AUDIO_WINDOW_CHUNKS === 0
+    ) {
       await sendCommand(`AUDIO_NEXT:${metadata.transferId}:${expectedAudioSequenceRef.current}`);
-      return;
     }
+    if (expectedAudioSequenceRef.current < totalChunks) return;
 
     const receivedBytes = audioChunksRef.current.reduce((total, chunk) => total + chunk.byteLength, 0);
     if (receivedBytes !== metadata.byteSize) {
@@ -863,6 +868,7 @@ function useVSafeSerialController(): [VSafeSerialState, VSafeSerialActions] {
   const disarmRemoteSOS = useCallback(() => sendCommand('SOS_CANCEL'), [sendCommand]);
   const requestStatus = useCallback(() => sendCommand('GET_STATE'), [sendCommand]);
   const runSelfTest = useCallback(() => sendCommand('RUN_SELF_TEST'), [sendCommand]);
+  const triggerSafetyWarning = useCallback(() => sendCommand('SAFETY_ALERT'), [sendCommand]);
   const toggleMicVUMeter = useCallback(() => sendCommand('TOGGLE_MIC'), [sendCommand]);
   const clearError = useCallback(() => setError(null), []);
   const clearHistory = useCallback(() => setEventHistory([]), []);
@@ -896,6 +902,7 @@ function useVSafeSerialController(): [VSafeSerialState, VSafeSerialActions] {
     disarmRemoteSOS,
     requestStatus,
     runSelfTest,
+    triggerSafetyWarning,
     toggleMicVUMeter,
     retryAudioUpload,
     clearError,

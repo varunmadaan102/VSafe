@@ -32,6 +32,7 @@
 #define BLE_RX_CHAR_UUID "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
 #define RECORD_TIME_SEC 30
 #define AUDIO_CHUNK_BYTES 180
+#define AUDIO_WINDOW_CHUNKS 8
 #define AUDIO_PACKET_HEADER 12
 #define AUDIO_PACKET_MAGIC 0xA5
 
@@ -103,6 +104,9 @@ bool bleConnected = false;
 bool isRecording = false;
 bool audioReady = false;
 bool audioTransferActive = false;
+bool safetyAlertActive = false;
+uint8_t safetyAlertPhase = 0;
+uint32_t safetyAlertPhaseAt = 0;
 uint8_t* audioPcmBuffer = nullptr;
 size_t audioPcmCapacity = 0;
 size_t audioPcmBytes = 0;
@@ -115,6 +119,8 @@ void stopAudioRecording();
 void sendAudioReady();
 void sendNextAudioChunk(uint32_t sequence);
 void updateAudioRecording();
+void startSafetyAlert();
+void updateSafetyAlert(uint32_t now);
 
 void sendSerial(const String& line) {
   Serial.println(line);
@@ -330,8 +336,29 @@ void updateActuators(uint32_t now) {
     }
   } else {
     ledcWriteTone(PIN_BUZZER, 0);
-    ledcWrite(PIN_HAPTIC, 0);
+    if (!safetyAlertActive) ledcWrite(PIN_HAPTIC, 0);
   }
+}
+
+void startSafetyAlert() {
+  if (currentState == State::SOS_ACTIVE) return;
+  safetyAlertActive = true;
+  safetyAlertPhase = 1;
+  safetyAlertPhaseAt = millis();
+  ledcWrite(PIN_HAPTIC, 200);
+}
+
+void updateSafetyAlert(uint32_t now) {
+  if (!safetyAlertActive) return;
+  if (currentState == State::SOS_ACTIVE || safetyAlertPhase >= 4) {
+    safetyAlertActive = false;
+    ledcWrite(PIN_HAPTIC, 0);
+    return;
+  }
+  if (now - safetyAlertPhaseAt < 160) return;
+  safetyAlertPhaseAt = now;
+  safetyAlertPhase += 1;
+  ledcWrite(PIN_HAPTIC, safetyAlertPhase % 2 == 0 ? 0 : 200);
 }
 
 // ============================================================================
@@ -453,28 +480,32 @@ void sendNextAudioChunk(uint32_t sequence) {
   if (!audioTransferActive || !audioReady || !audioPcmBuffer ||
       !bleConnected || !bleTxCharacteristic) return;
 
-  const size_t offset = static_cast<size_t>(sequence) * AUDIO_CHUNK_BYTES;
-  if (offset >= audioPcmBytes) return;
-  const size_t payloadBytes = min(
-    static_cast<size_t>(AUDIO_CHUNK_BYTES),
-    audioPcmBytes - offset
-  );
   uint8_t packet[AUDIO_PACKET_HEADER + AUDIO_CHUNK_BYTES];
-  packet[0] = AUDIO_PACKET_MAGIC;
-  packet[1] = 1;
-  packet[2] = audioTransferId & 0xFF;
-  packet[3] = (audioTransferId >> 8) & 0xFF;
-  packet[4] = (audioTransferId >> 16) & 0xFF;
-  packet[5] = (audioTransferId >> 24) & 0xFF;
-  packet[6] = sequence & 0xFF;
-  packet[7] = (sequence >> 8) & 0xFF;
-  packet[8] = (sequence >> 16) & 0xFF;
-  packet[9] = (sequence >> 24) & 0xFF;
-  packet[10] = payloadBytes & 0xFF;
-  packet[11] = (payloadBytes >> 8) & 0xFF;
-  memcpy(packet + AUDIO_PACKET_HEADER, audioPcmBuffer + offset, payloadBytes);
-  bleTxCharacteristic->setValue(packet, AUDIO_PACKET_HEADER + payloadBytes);
-  bleTxCharacteristic->notify();
+  for (uint8_t sent = 0; sent < AUDIO_WINDOW_CHUNKS; sent += 1, sequence += 1) {
+    const size_t offset = static_cast<size_t>(sequence) * AUDIO_CHUNK_BYTES;
+    if (offset >= audioPcmBytes) break;
+
+    const size_t payloadBytes = min(
+      static_cast<size_t>(AUDIO_CHUNK_BYTES),
+      audioPcmBytes - offset
+    );
+    packet[0] = AUDIO_PACKET_MAGIC;
+    packet[1] = 1;
+    packet[2] = audioTransferId & 0xFF;
+    packet[3] = (audioTransferId >> 8) & 0xFF;
+    packet[4] = (audioTransferId >> 16) & 0xFF;
+    packet[5] = (audioTransferId >> 24) & 0xFF;
+    packet[6] = sequence & 0xFF;
+    packet[7] = (sequence >> 8) & 0xFF;
+    packet[8] = (sequence >> 16) & 0xFF;
+    packet[9] = (sequence >> 24) & 0xFF;
+    packet[10] = payloadBytes & 0xFF;
+    packet[11] = (payloadBytes >> 8) & 0xFF;
+    memcpy(packet + AUDIO_PACKET_HEADER, audioPcmBuffer + offset, payloadBytes);
+    bleTxCharacteristic->setValue(packet, AUDIO_PACKET_HEADER + payloadBytes);
+    bleTxCharacteristic->notify();
+    delay(8);
+  }
 }
 
 // ============================================================================
@@ -618,6 +649,8 @@ void processDeviceCommand(String command) {
     runSelfTest();
   } else if (command == "TOGGLE_MIC" || command == "M") {
     toggleMicVUMeter();
+  } else if (command == "SAFETY_ALERT") {
+    startSafetyAlert();
   } else if (command == "AUDIO_STATUS") {
     if (audioReady) sendAudioReady();
     else if (isRecording) sendSerial("AUDIO_RECORDING=" + String(audioTransferId));
@@ -772,6 +805,7 @@ void loop() {
 
   // Actuators & LEDs
   updateActuators(now);
+  updateSafetyAlert(now);
   updateLEDs(now);
   updateCancelHoldIndicator(now);
 

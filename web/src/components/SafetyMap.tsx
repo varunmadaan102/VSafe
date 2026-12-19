@@ -2,10 +2,29 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { cn, getProvenanceColor, getProvenanceLabel, getConditionColor } from "@/lib/utils";
-import { MapPin, Layers, RefreshCw, Crosshair, Plus, Filter, X } from "lucide-react";
+import { MapPin, Layers, RefreshCw, Crosshair, Filter, X, ShieldAlert, BellRing } from "lucide-react";
 import { api } from "@/lib/api";
+import { useVSafeSerial } from "@/hooks";
 import { useToast } from "@/components/ui/toaster";
 import type { SafetyReport, StreetlightCondition, ReportProvenance } from "@/types";
+
+const UNSAFE_AREA_RADIUS_METERS = 250;
+const HAZARD_FETCH_RADIUS_METERS = 5000;
+
+const isUnsafeReport = (report: SafetyReport) =>
+  report.condition !== "working" && report.resolved_at === null && report.provenance !== "outdated";
+
+const distanceMeters = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
+  const radians = (degrees: number) => degrees * Math.PI / 180;
+  const latDelta = radians(b.lat - a.lat);
+  const lngDelta = radians(b.lng - a.lng);
+  const value = Math.sin(latDelta / 2) ** 2 +
+    Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(lngDelta / 2) ** 2;
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+};
+
+const reportReason = (report: SafetyReport) =>
+  report.description?.trim() || `${report.condition.replace("_", " ")} streetlight report`;
 
 const htmlEscapes: Record<string, string> = {
   "&": "&amp;",
@@ -23,8 +42,22 @@ const LeafletMap = () => {
   const mapRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<any>(null);
   const markersRef = useRef<Map<string, any>>(new Map());
+  const unsafeAreasRef = useRef<Map<string, any>>(new Map());
+  const userMarkerRef = useRef<any>(null);
+  const userAccuracyRef = useRef<any>(null);
   const loadReportsRef = useRef<() => Promise<void>>(async () => {});
+  const unsafeReportsRef = useRef<SafetyReport[]>([]);
+  const lastHazardFetchRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastHazardFetchAttemptRef = useRef(0);
+  const hazardFetchInProgressRef = useRef(false);
+  const locationWatchRef = useRef<number | null>(null);
+  const currentLocationRef = useRef<{ lat: number; lng: number; accuracy: number } | null>(null);
+  const insideUnsafeAreasRef = useRef<Set<string>>(new Set());
   const [reports, setReports] = useState<SafetyReport[]>([]);
+  const [insideUnsafeAreas, setInsideUnsafeAreas] = useState<SafetyReport[]>([]);
+  const [isWatchingLocation, setIsWatchingLocation] = useState(false);
+  const [currentLocation, setCurrentLocation] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [selectedLocation, setSelectedLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [showReportForm, setShowReportForm] = useState(false);
   const [filters, setFilters] = useState({
@@ -32,7 +65,176 @@ const LeafletMap = () => {
     condition: "" as string,
   });
   const [isLoading, setIsLoading] = useState(false);
+  const [{ connected: hardwareConnected }, { triggerSafetyWarning }] = useVSafeSerial();
   const { toast } = useToast();
+
+  const updateUnsafeAreas = useCallback(async (hazards: SafetyReport[]) => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const L = (await import("leaflet")).default;
+    const visible = hazards.filter(isUnsafeReport);
+    const ids = new Set(visible.map((report) => report.id));
+
+    unsafeAreasRef.current.forEach((circle, id) => {
+      if (!ids.has(id)) {
+        map.removeLayer(circle);
+        unsafeAreasRef.current.delete(id);
+      }
+    });
+
+    visible.forEach((report) => {
+      const color = report.condition === "flickering" ? "#F59E0B" : "#EF4444";
+      const circle = unsafeAreasRef.current.get(report.id) ?? L.circle(
+        [report.latitude, report.longitude],
+        { radius: UNSAFE_AREA_RADIUS_METERS, color, weight: 1.5, fillColor: color, fillOpacity: 0.14 },
+      ).addTo(map);
+      circle.setLatLng([report.latitude, report.longitude]);
+      circle.setStyle({ color, fillColor: color });
+      circle.setRadius(UNSAFE_AREA_RADIUS_METERS);
+      circle.bindPopup(`
+        <div class="p-2 min-w-[200px]">
+          <strong class="text-red-700">Reported safety concern</strong>
+          <p>${escapeHtml(reportReason(report))}</p>
+          <p>${escapeHtml(getProvenanceLabel(report.provenance))} · ${UNSAFE_AREA_RADIUS_METERS} m alert area</p>
+        </div>
+      `);
+      circle.bindTooltip(`${report.condition.replace("_", " ")} · ${UNSAFE_AREA_RADIUS_METERS} m`);
+      unsafeAreasRef.current.set(report.id, circle);
+    });
+  }, []);
+
+  const alertOnUnsafeEntry = useCallback((entered: SafetyReport[]) => {
+    if (entered.length === 0) return;
+    const summary = entered
+      .slice(0, 3)
+      .map((report) => `${report.condition.replace("_", " ")}: ${reportReason(report)}`)
+      .join("; ");
+    const description = entered.length > 3 ? `${summary}; and ${entered.length - 3} more` : summary;
+    toast({ title: "Unsafe area nearby", description, variant: "warning" });
+    if ("vibrate" in navigator) navigator.vibrate([220, 100, 220]);
+    if ("Notification" in window && Notification.permission === "granted") {
+      new Notification("VSafe: unsafe area nearby", { body: description, tag: "vsafe-unsafe-area" });
+    }
+    if (hardwareConnected) {
+      void triggerSafetyWarning().catch((error) => {
+        toast({
+          title: "Band vibration failed",
+          description: error instanceof Error ? error.message : "Reconnect the VSafe device",
+          variant: "error",
+        });
+      });
+    }
+  }, [hardwareConnected, toast, triggerSafetyWarning]);
+
+  const checkUnsafeAreaEntry = useCallback((location: { lat: number; lng: number }) => {
+    const nextInside = new Set<string>();
+    const entered: SafetyReport[] = [];
+    unsafeReportsRef.current.forEach((report) => {
+      const wasInside = insideUnsafeAreasRef.current.has(report.id);
+      const distance = distanceMeters(location, { lat: report.latitude, lng: report.longitude });
+      const threshold = UNSAFE_AREA_RADIUS_METERS + (wasInside ? 75 : 0);
+      if (distance <= threshold) {
+        nextInside.add(report.id);
+        if (!wasInside) entered.push(report);
+      }
+    });
+    insideUnsafeAreasRef.current = nextInside;
+    setInsideUnsafeAreas(unsafeReportsRef.current.filter((report) => nextInside.has(report.id)));
+    alertOnUnsafeEntry(entered);
+  }, [alertOnUnsafeEntry]);
+
+  const loadNearbyHazards = useCallback(async (location: { lat: number; lng: number }) => {
+    const lastFetch = lastHazardFetchRef.current;
+    if (hazardFetchInProgressRef.current ||
+      Date.now() - lastHazardFetchAttemptRef.current < 30000 ||
+      (lastFetch && distanceMeters(location, lastFetch) < HAZARD_FETCH_RADIUS_METERS / 2)) return;
+
+    hazardFetchInProgressRef.current = true;
+    lastHazardFetchAttemptRef.current = Date.now();
+    try {
+      const firstPage = await api.listSafetyReports({
+        lat: location.lat,
+        lon: location.lng,
+        radius_m: HAZARD_FETCH_RADIUS_METERS,
+        page: 1,
+        page_size: 200,
+      });
+      const items = [...firstPage.items];
+      for (let page = 2; page <= firstPage.total_pages; page += 1) {
+        const nextPage = await api.listSafetyReports({
+          lat: location.lat,
+          lon: location.lng,
+          radius_m: HAZARD_FETCH_RADIUS_METERS,
+          page,
+          page_size: 200,
+        });
+        items.push(...nextPage.items);
+      }
+      const hazards = items.filter((report) =>
+        isUnsafeReport(report) &&
+        distanceMeters(location, { lat: report.latitude, lng: report.longitude }) <= HAZARD_FETCH_RADIUS_METERS,
+      );
+      unsafeReportsRef.current = hazards;
+      lastHazardFetchRef.current = location;
+      insideUnsafeAreasRef.current = new Set(
+        [...insideUnsafeAreasRef.current].filter((id) => hazards.some((report) => report.id === id)),
+      );
+      await updateUnsafeAreas(hazards);
+      if (currentLocationRef.current) checkUnsafeAreaEntry(currentLocationRef.current);
+    } catch (error) {
+      toast({
+        title: "Could not load nearby safety reports",
+        description: error instanceof Error ? error.message : "Check your connection and try again.",
+        variant: "error",
+      });
+    } finally {
+      hazardFetchInProgressRef.current = false;
+    }
+  }, [checkUnsafeAreaEntry, toast, updateUnsafeAreas]);
+
+  const updateCurrentLocation = useCallback(async (position: GeolocationPosition, center = false) => {
+    const location = {
+      lat: position.coords.latitude,
+      lng: position.coords.longitude,
+      accuracy: position.coords.accuracy,
+    };
+    currentLocationRef.current = location;
+    setCurrentLocation(location);
+    setLocationError(null);
+    checkUnsafeAreaEntry(location);
+    void loadNearbyHazards(location);
+
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const L = (await import("leaflet")).default;
+    const icon = L.divIcon({
+      className: "current-location-marker",
+      html: '<span class="block h-4 w-4 rounded-full border-[3px] border-white bg-sky-500 shadow-lg"></span>',
+      iconSize: [20, 20],
+      iconAnchor: [10, 10],
+    });
+    if (userMarkerRef.current) {
+      userMarkerRef.current.setLatLng([location.lat, location.lng]);
+      userMarkerRef.current.setIcon(icon);
+    } else {
+      userMarkerRef.current = L.marker([location.lat, location.lng], { icon, zIndexOffset: 1000 })
+        .addTo(map)
+        .bindPopup("Your current location");
+    }
+    if (userAccuracyRef.current) {
+      userAccuracyRef.current.setLatLng([location.lat, location.lng]);
+      userAccuracyRef.current.setRadius(location.accuracy);
+    } else {
+      userAccuracyRef.current = L.circle([location.lat, location.lng], {
+        radius: location.accuracy,
+        color: "#38BDF8",
+        weight: 1,
+        fillColor: "#38BDF8",
+        fillOpacity: 0.08,
+      }).addTo(map);
+    }
+    if (center) map.setView([location.lat, location.lng], 16);
+  }, [checkUnsafeAreaEntry, loadNearbyHazards]);
 
   // Initialize map
   useEffect(() => {
@@ -67,10 +269,15 @@ const LeafletMap = () => {
       // Add attribution bottom-right
       L.control.attribution({ position: "bottomright", prefix: false }).addTo(map);
 
-      // Locate user on load
-      map.locate({ setView: true, maxZoom: 16, watch: false });
-
       mapInstanceRef.current = map;
+      void updateUnsafeAreas(unsafeReportsRef.current);
+      const loadMapHazards = () => {
+        if (locationWatchRef.current !== null) return;
+        const center = map.getCenter();
+        void loadNearbyHazards({ lat: center.lat, lng: center.lng });
+      };
+      map.on("moveend", loadMapHazards);
+      loadMapHazards();
 
       // Click to add report
       map.on("click", (e: any) => {
@@ -84,12 +291,16 @@ const LeafletMap = () => {
     initMap();
 
     return () => {
+      if (locationWatchRef.current !== null) {
+        navigator.geolocation.clearWatch(locationWatchRef.current);
+        locationWatchRef.current = null;
+      }
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
       }
     };
-  }, []);
+  }, [loadNearbyHazards, updateUnsafeAreas]);
 
   const loadReports = async () => {
     setIsLoading(true);
@@ -107,6 +318,15 @@ const LeafletMap = () => {
     }
   };
   loadReportsRef.current = loadReports;
+
+  const handleRefreshReports = () => {
+    void loadReports();
+    if (currentLocationRef.current) {
+      lastHazardFetchRef.current = null;
+      lastHazardFetchAttemptRef.current = 0;
+      void loadNearbyHazards(currentLocationRef.current);
+    }
+  };
 
   useEffect(() => {
     if (mapInstanceRef.current) {
@@ -205,12 +425,20 @@ const LeafletMap = () => {
     const description = formData.get("description") as string;
 
     try {
-      await api.createSafetyReport({
+      const created = await api.createSafetyReport({
         latitude: selectedLocation.lat,
         longitude: selectedLocation.lng,
         condition,
         description,
       });
+      if (isUnsafeReport(created)) {
+        unsafeReportsRef.current = [
+          ...unsafeReportsRef.current.filter((report) => report.id !== created.id),
+          created,
+        ];
+        await updateUnsafeAreas(unsafeReportsRef.current);
+        if (currentLocationRef.current) checkUnsafeAreaEntry(currentLocationRef.current);
+      }
       toast({ title: "Report Submitted", variant: "success" });
       setShowReportForm(false);
       setSelectedLocation(null);
@@ -221,8 +449,59 @@ const LeafletMap = () => {
   };
 
   const handleLocate = () => {
-    if (!mapInstanceRef.current) return;
-    mapInstanceRef.current.locate({ setView: true, maxZoom: 16 });
+    if (currentLocationRef.current) {
+      mapInstanceRef.current?.setView(
+        [currentLocationRef.current.lat, currentLocationRef.current.lng],
+        16,
+      );
+      return;
+    }
+    if (!navigator.geolocation) {
+      setLocationError("Location is unavailable in this browser.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => void updateCurrentLocation(position, true),
+      (error) => {
+        setLocationError(error.message);
+        toast({ title: "Could not locate you", description: error.message, variant: "error" });
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 },
+    );
+  };
+
+  const handleEnableLocationAlerts = async () => {
+    if (!navigator.geolocation) {
+      setLocationError("Location alerts are not supported by this browser.");
+      return;
+    }
+    if (locationWatchRef.current !== null) return;
+    if ("Notification" in window && Notification.permission === "default") {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        toast({ title: "Notifications unavailable", description: "In-app and band alerts will still work.", variant: "default" });
+      }
+    }
+    lastHazardFetchRef.current = null;
+    lastHazardFetchAttemptRef.current = 0;
+    locationWatchRef.current = navigator.geolocation.watchPosition(
+      (position) => void updateCurrentLocation(position),
+      (error) => setLocationError(error.message),
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
+    );
+    setIsWatchingLocation(true);
+    setLocationError(null);
+  };
+
+  const handleDisableLocationAlerts = () => {
+    if (locationWatchRef.current !== null) {
+      navigator.geolocation.clearWatch(locationWatchRef.current);
+      locationWatchRef.current = null;
+    }
+    setIsWatchingLocation(false);
+    insideUnsafeAreasRef.current.clear();
+    setInsideUnsafeAreas([]);
   };
 
   return (
@@ -233,13 +512,45 @@ const LeafletMap = () => {
         
         {/* Map Controls */}
         <div className="absolute top-4 left-4 z-10 flex flex-col gap-2">
-          <button onClick={handleLocate} className="btn p-2 rounded-lg" title="Locate Me">
+          <button onClick={handleLocate} className="btn p-2 rounded-lg" title="Locate me" aria-label="Locate me">
             <Crosshair className="w-5 h-5" />
           </button>
-          <button onClick={loadReports} className="btn p-2 rounded-lg" title="Refresh Reports" disabled={isLoading}>
+          <button
+            onClick={isWatchingLocation ? handleDisableLocationAlerts : handleEnableLocationAlerts}
+            className={cn("btn p-2 rounded-lg", isWatchingLocation && "text-sky-300")}
+            title={isWatchingLocation ? "Stop location alerts" : "Enable location alerts"}
+            aria-label={isWatchingLocation ? "Stop location alerts" : "Enable location alerts"}
+            aria-pressed={isWatchingLocation}
+          >
+            <BellRing className="w-5 h-5" />
+          </button>
+          <button onClick={handleRefreshReports} className="btn p-2 rounded-lg" title="Refresh reports" aria-label="Refresh reports" disabled={isLoading}>
             <RefreshCw className={cn("w-5 h-5", isLoading && "animate-spin")} />
           </button>
         </div>
+
+        {(isWatchingLocation || insideUnsafeAreas.length > 0 || locationError) && (
+          <div className="absolute top-4 left-16 right-4 z-10 max-w-md rounded-lg border border-slate-700 bg-slate-950/95 p-3 shadow-lg" aria-live="polite">
+            {locationError ? (
+              <p className="text-sm text-amber-300">Location unavailable: {locationError}</p>
+            ) : insideUnsafeAreas.length > 0 ? (
+              <div>
+                <p className="flex items-center gap-2 font-semibold text-red-300">
+                  <ShieldAlert className="h-4 w-4" />
+                  Unsafe area nearby
+                </p>
+                <p className="mt-1 text-xs text-slate-300">
+                  {insideUnsafeAreas.slice(0, 2).map(reportReason).join("; ")}
+                  {insideUnsafeAreas.length > 2 ? `; and ${insideUnsafeAreas.length - 2} more` : ""}
+                </p>
+              </div>
+            ) : (
+              <p className="text-sm text-sky-200">
+                Location alerts are active. Keep this map open; background browser tracking may pause. Band vibration works when connected.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Legend */}
         <div className="absolute bottom-4 left-4 z-10 card p-3 max-w-xs">
@@ -253,9 +564,14 @@ const LeafletMap = () => {
               { label: "Flickering", color: "#F59E0B" },
               { label: "Broken", color: "#EF4444" },
               { label: "Dark Zone", color: "#64748B" },
+              { label: "Approx. unsafe area (250 m)", color: "#EF4444" },
+              { label: "Your location", color: "#38BDF8" },
             ].map((item) => (
               <div key={item.label} className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full border-2 border-white/20" style={{ background: item.color }} />
+                <span
+                  className={cn("w-3 h-3 border-2 border-white/20", item.label.startsWith("Approx.") ? "rounded-sm opacity-60" : "rounded-full")}
+                  style={{ background: item.color }}
+                />
                 <span className="text-slate-300">{item.label}</span>
               </div>
             ))}
